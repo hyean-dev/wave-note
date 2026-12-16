@@ -1,9 +1,7 @@
 name: Android APK
 
+# paused until the desktop app is finished: run by hand (or turn the push trigger back on)
 on:
-  push:
-    branches: [main]
-    paths: ['index.html', 'version.json', 'js/**', 'css/**', 'vendor/**', 'fonts/**', 'icons/**', 'apk/**', '.github/workflows/apk.yml']
   workflow_dispatch:
 
 permissions:
