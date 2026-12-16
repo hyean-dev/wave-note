@@ -50,11 +50,18 @@
           <button data-pane="search" title="검색 (Ctrl+Shift+F)">검색</button>
           <button data-pane="tags" title="태그">태그</button>
           <span class="spacer"></span>
-          <button class="icon-btn small" id="btn-new" title="새 노트 (Ctrl+N)">＋</button>
-          <button class="icon-btn small" id="btn-newdir" title="새 폴더">⊞</button>
-          <button class="icon-btn small" id="btn-settings" title="설정">⚙</button>
+          <button class="icon-btn small" id="btn-settings" title="설정 (Ctrl+,)">⚙</button>
         </div>
-        <div class="pane" id="pane-files"><div id="tree"></div></div>
+        <div class="pane" id="pane-files">
+          <div class="tree-tools">
+            <button class="icon-btn small" id="btn-new" title="새 노트 (Ctrl+N)">＋</button>
+            <button class="icon-btn small" id="btn-newdir" title="새 폴더">⊞</button>
+            <span class="spacer"></span>
+            <button class="icon-btn small" id="btn-reveal" title="지금 노트 위치 보기">◎</button>
+            <button class="icon-btn small" id="btn-collapse" title="모두 접기">⊟</button>
+          </div>
+          <div id="tree"></div>
+        </div>
         <div class="pane hidden" id="pane-search">
           <input id="search-input" type="search" placeholder="볼트 전체 검색" autocomplete="off">
           <div id="search-meta" class="muted small"></div>

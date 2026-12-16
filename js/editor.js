@@ -4,10 +4,54 @@ import {
   EditorState, Compartment, EditorSelection,
   markdown, markdownLanguage,
   autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion,
-  defaultKeymap, history, historyKeymap, indentWithTab,
-  searchKeymap, highlightSelectionMatches,
-  syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, tags,
+  defaultKeymap, history, historyKeymap, indentWithTab, deleteLine,
+  searchKeymap, highlightSelectionMatches, openSearchPanel,
+  syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldKeymap, foldGutter, tags,
 } from '../vendor/cm.js';
+
+// ---- Obsidian-style editing commands ----
+/** toggle `mark` around the selection (Ctrl+B / Ctrl+I / Ctrl+/ comment) */
+const wrapWith = (before, after = before) => (view) => {
+  view.dispatch(view.state.changeByRange((r) => {
+    const doc = view.state.doc;
+    const outer = doc.sliceString(r.from - before.length, r.to + after.length);
+    if (outer.startsWith(before) && outer.endsWith(after) && r.from - before.length >= 0) {
+      return { changes: [{ from: r.from - before.length, to: r.from }, { from: r.to, to: r.to + after.length }], range: EditorSelection.range(r.from - before.length, r.to - before.length) };
+    }
+    const inner = doc.sliceString(r.from, r.to);
+    if (inner.length >= before.length + after.length && inner.startsWith(before) && inner.endsWith(after)) {
+      return { changes: { from: r.from, to: r.to, insert: inner.slice(before.length, inner.length - after.length) }, range: EditorSelection.range(r.from, r.to - before.length - after.length) };
+    }
+    return { changes: [{ from: r.from, insert: before }, { from: r.to, insert: after }], range: EditorSelection.range(r.from + before.length, r.to + before.length) };
+  }));
+  return true;
+};
+/** Ctrl+K: [selection](|) */
+const insertMdLink = (view) => {
+  view.dispatch(view.state.changeByRange((r) => {
+    const sel = view.state.sliceDoc(r.from, r.to);
+    const text = `[${sel}]()`;
+    const cursor = sel ? r.from + text.length - 1 : r.from + 1;
+    return { changes: { from: r.from, to: r.to, insert: text }, range: EditorSelection.cursor(cursor) };
+  }));
+  return true;
+};
+/** Ctrl+L: plain line → "- [ ] ", list item → checkbox, checkbox → checked/unchecked */
+const toggleCheckbox = (view) => {
+  const st = view.state; const changes = []; const seen = new Set();
+  for (const r of st.selection.ranges) {
+    for (let n = st.doc.lineAt(r.from).number; n <= st.doc.lineAt(r.to).number; n++) {
+      if (seen.has(n)) continue; seen.add(n);
+      const line = st.doc.line(n); const t = line.text;
+      let m;
+      if ((m = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])\]/.exec(t))) changes.push({ from: line.from + m[1].length, to: line.from + m[1].length + 1, insert: m[2] === ' ' ? 'x' : ' ' });
+      else if ((m = /^(\s*(?:[-*+]|\d+[.)])\s+)/.exec(t))) changes.push({ from: line.from + m[1].length, insert: '[ ] ' });
+      else { const ind = /^\s*/.exec(t)[0].length; changes.push({ from: line.from + ind, insert: '- [ ] ' }); }
+    }
+  }
+  view.dispatch({ changes });
+  return true;
+};
 
 const hl = HighlightStyle.define([
   { tag: tags.heading1, class: 'cm-h1' }, { tag: tags.heading2, class: 'cm-h2' }, { tag: tags.heading3, class: 'cm-h3' },
@@ -44,7 +88,7 @@ function linkAt(state, pos) {
   return null;
 }
 
-export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, getHeadings, fontSize }) {
+export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, getHeadings, fontSize, linkFor }) {
   const wrapComp = new Compartment(); const themeComp = new Compartment();
   let silent = false; let curFont = fontSize || 16;
   const fontTheme = (px) => EditorView.theme({ '&': { fontSize: px + 'px' } });
@@ -81,10 +125,18 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
         autocompletion({ override: [wikiComplete], activateOnTyping: true, icons: false }),
         wrapComp.of(EditorView.lineWrapping),
         themeComp.of(fontTheme(curFont)),
+        foldGutter({ openText: '▾', closedText: '▸' }),
         keymap.of([
           { key: 'Mod-s', run: () => { onSave(); return true; } },
-          { key: 'Mod-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) onOpenLink(l, false); return !!l; } },
-          ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
+          // Obsidian: Alt+Enter follow link, Ctrl+Enter / Ctrl+Alt+Enter open it in a new tab
+          { key: 'Alt-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) onOpenLink(l, false); return !!l; } },
+          { key: 'Mod-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) onOpenLink(l, true); return !!l; } },
+          { key: 'Mod-Alt-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) onOpenLink(l, true); return !!l; } },
+          { key: 'Mod-b', run: wrapWith('**') }, { key: 'Mod-i', run: wrapWith('*') },
+          { key: 'Mod-/', run: wrapWith('%%') }, { key: 'Mod-k', run: insertMdLink },
+          { key: 'Mod-l', run: toggleCheckbox }, { key: 'Mod-d', run: deleteLine },
+          { key: 'Mod-h', run: openSearchPanel },
+          ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab,
         ]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged && !silent) onChange(u);
@@ -95,6 +147,16 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
           }
         }),
         EditorView.domEventHandlers({
+          // drag a note from the file tree → [[link]]
+          dragover: (e) => { if (e.dataTransfer?.types.includes('text/x-path')) { e.preventDefault(); return true; } return false; },
+          drop: (e, v) => {
+            const p = e.dataTransfer?.getData('text/x-path'); if (!p || !linkFor) return false;
+            e.preventDefault();
+            const pos = v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head;
+            const text = linkFor(p);
+            v.dispatch({ changes: { from: pos, insert: text }, selection: EditorSelection.cursor(pos + text.length) }); v.focus();
+            return true;
+          },
           mousedown: (e, v) => {
             if (!(e.ctrlKey || e.metaKey)) return false;
             const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -126,6 +188,7 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
       view.dispatch({ selection: EditorSelection.cursor(l.from), effects: EditorView.scrollIntoView(l.from, { y: 'start', yMargin: 60 }) });
     },
     focus() { view.focus(); },
+    openSearch() { openSearchPanel(view); },
     setFontSize(px) { curFont = px; view.dispatch({ effects: themeComp.reconfigure(fontTheme(px)) }); },
     topLine() {
       const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop);

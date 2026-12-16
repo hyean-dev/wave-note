@@ -62,7 +62,8 @@ body.left-closed #left, body.right-closed #right { display: none; }
 .grip-left { right: -3px; } .grip-right { left: -3px; }
 .grip:hover { background: var(--accent); opacity: .4; }
 .side-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px 4px; border-bottom: 1px solid var(--line); flex: none; }
-.side-tabs button[data-pane], .side-tabs button[data-rpane] { background: none; border: none; padding: 4px 9px; color: var(--text-3); font-size: 13px; }
+.side-tabs button[data-pane], .side-tabs button[data-rpane] { background: none; border: none; padding: 4px 9px; color: var(--text-3); font-size: 13px; white-space: nowrap; flex: none; }
+.tree-tools { display: flex; align-items: center; gap: 2px; padding: 2px 8px 4px; }
 .side-tabs button.active { color: var(--text); background: var(--bg-3); }
 .pane { flex: 1; overflow-y: auto; min-height: 0; padding: 4px 0 20px; }
 #vault-name { padding: 6px 12px; border-top: 1px solid var(--line); flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -197,7 +198,7 @@ details.unlinked summary::before { content: '▸ '; } details.unlinked[open] sum
 /* overlays */
 #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; }
 .modal { background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; width: min(440px, 92vw); padding: 18px 20px; box-shadow: 0 20px 50px rgba(0,0,0,.4); }
-.modal.wide { width: min(560px, 94vw); }
+.modal.wide { width: min(720px, 94vw); }
 .modal h3 { margin: 0 0 10px; font-size: 16px; }
 .modal-body { color: var(--text-2); line-height: 1.6; margin-bottom: 12px; word-break: keep-all; }
 .modal-input { width: 100%; margin-bottom: 12px; }
@@ -233,3 +234,39 @@ details.unlinked summary::before { content: '▸ '; } details.unlinked[open] sum
   #editor-host .cm-content { padding: 0 18px; }
   .grip { display: none; }
 }
+
+/* find bar, shortcuts, folding */
+#findbar { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg-2); }
+#findbar input { flex: 0 1 280px; padding: 4px 8px; }
+#find-count { min-width: 44px; text-align: center; }
+.markdown mark.find-hit { background: rgba(255, 208, 0, .35); }
+.markdown mark.find-hit.cur { background: #f0a020; color: #000; }
+.shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-bottom: 14px; max-height: 60vh; overflow-y: auto; }
+.sc-head { font-weight: 700; margin: 8px 0 4px; color: var(--accent); }
+.sc-row { display: flex; gap: 10px; padding: 3px 0; font-size: 13px; }
+.sc-row kbd { flex: none; min-width: 120px; white-space: nowrap; font-family: var(--font); font-size: 12px; color: var(--text); background: var(--bg-3); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; height: fit-content; }
+@media (max-width: 700px) { .shortcuts { grid-template-columns: 1fr; } }
+#editor-host .cm-gutters { background: transparent; border: none; color: var(--text-3); }
+#editor-host .cm-foldGutter span { padding: 0 4px; cursor: pointer; opacity: .5; }
+#editor-host .cm-foldGutter span:hover { opacity: 1; }
+#editor-host .cm-foldPlaceholder { background: var(--bg-3); border: none; color: var(--text-3); padding: 0 6px; }
+.markdown .footnotes { font-size: .88em; color: var(--text-2); }
+.markdown .footnote-ref a, .markdown .footnote-backref { text-decoration: none; }
+
+.drive-picker .crumbs { margin: 10px 0 6px; font-size: 13px; color: var(--text-3); }
+.drive-picker .crumbs a { color: var(--link); cursor: pointer; }
+.pick-list { max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
+.pick-row { padding: 9px 12px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.pick-row:last-child { border-bottom: none; }
+.pick-row:hover { background: var(--bg-hover); }
+.pick-row.suggest { border: 1px solid var(--accent); border-radius: 8px; margin: 4px 0 8px; color: var(--accent); }
+/* touch: bigger hit areas */
+@media (pointer: coarse) {
+  .tree-row { height: 38px; font-size: 15px; }
+  .icon-btn { width: 38px; height: 36px; font-size: 18px; }
+  .side-item { padding: 9px 10px; }
+  #topbar { height: 46px; }
+}
+/* fold arrows sit in the left margin without pushing the text away from the title's column */
+#editor-host .cm-gutters { position: sticky; left: 0; width: 22px; margin-right: -22px; z-index: 2; }
+@media (max-width: 800px) { #editor-host .cm-gutters { display: none; } }

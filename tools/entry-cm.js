@@ -2,7 +2,7 @@ export { EditorView, keymap, drawSelection, highlightActiveLine, Decoration, Vie
 export { EditorState, Compartment, StateEffect, StateField, EditorSelection } from '@codemirror/state';
 export { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 export { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion } from '@codemirror/autocomplete';
-export { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+export { defaultKeymap, history, historyKeymap, indentWithTab, deleteLine } from '@codemirror/commands';
 export { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
-export { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldKeymap } from '@codemirror/language';
+export { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldKeymap, foldGutter, codeFolding } from '@codemirror/language';
 export { tags } from '@lezer/highlight';

@@ -109,6 +109,7 @@ export class Vault {
   /** check the disk for changes made elsewhere (Drive sync, Claude). Returns changed paths. */
   async refresh() {
     let list;
+    try { if (this.fs.hasChanges && !(await this.fs.hasChanges())) return { changed: [], added: [], removed: [] }; } catch { return null; }
     try { list = (await this.fs.list()).filter((e) => !HIDDEN.test(e.path)); } catch { return null; }
     const now = new Map(list.map((e) => [e.path, e]));
     const changed = [], added = [], removed = [];

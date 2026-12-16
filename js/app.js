@@ -3,8 +3,9 @@ import { TauriFS, BrowserFS, MemFS, isTauri, hasFSA, loadSettings, saveSettings 
 import { Vault, isNote, stem, baseName, dirName, splitFrontmatter } from './vault.js';
 import { renderNote, renderSection, esc } from './render.js';
 import { createEditor } from './editor.js';
+import { isNative, DriveFS, signIn, folderChildren, findFolders, openUrlNative } from './drive.js';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 const REMOTE = 'https://hyean-dev.github.io/wave-note/';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -69,12 +70,17 @@ async function boot() {
     onSave: () => saveNow(),
     onOpenLink: (l, newTab) => typeof l === 'string' ? openLinkText(l, newTab) : openUrlOrRel(l.url, newTab),
     getTargets: () => vault ? vault.linkTargets() : [],
+    linkFor: (p) => isNote(p) ? '[[' + stem(p) + ']]' : (IMG.test(p) ? '![[' + baseName(p) + ']]' : '[[' + baseName(p) + ']]'),
     getHeadings: (note) => { const p = note ? vault.resolve(note, cur.path) : cur.path; return p && vault.notes.get(p)?.parsed.headings; },
   });
   const params = new URLSearchParams(location.search);
   if (params.has('demo')) { const { DEMO } = await import('./demo.js'); return openVault(new MemFS(DEMO)); }
   if (isTauri) {
     if (S.vaultPath) return openVault(new TauriFS(S.vaultPath));
+    return showWelcome();
+  }
+  if (isNative) {
+    if (S.driveRoot) return openVault(new DriveFS(S.driveRoot.id, S.driveRoot.name));
     return showWelcome();
   }
   if (hasFSA) {
@@ -90,8 +96,9 @@ function showWelcome(savedHandle) {
   e.innerHTML = '';
   const box = el('div', { class: 'empty-box' },
     el('h2', { text: 'Wave Note' }),
-    el('p', { class: 'muted', text: '노트가 들어 있는 폴더(볼트)를 고르면 바로 열려요. 구글 드라이브 미러링 폴더면 Deep Ocean 폴더를 고르세요.' }));
+    el('p', { class: 'muted', text: isNative ? '구글 계정으로 로그인하고 드라이브에서 볼트 폴더(Deep Ocean)를 고르면 바로 열려요.' : '노트가 들어 있는 폴더(볼트)를 고르면 바로 열려요. 구글 드라이브 미러링 폴더면 Deep Ocean 폴더를 고르세요.' }));
   if (isTauri) box.append(el('button', { class: 'primary', onclick: pickVault }, '볼트 폴더 고르기'));
+  else if (isNative) box.append(el('button', { class: 'primary', onclick: pickVault }, '구글 드라이브에서 볼트 고르기'));
   else if (hasFSA) {
     if (savedHandle) box.append(el('button', { class: 'primary', onclick: async () => { const b = new BrowserFS(savedHandle); if (await b.ensurePermission()) openVault(b); } }, `「${savedHandle.name}」 다시 열기`), ' ');
     box.append(el('button', { class: savedHandle ? '' : 'primary', onclick: pickVault }, '폴더 고르기'));
@@ -102,6 +109,12 @@ function showWelcome(savedHandle) {
 
 async function pickVault() {
   try {
+    if (isNative) {
+      const f = await pickDriveFolder();
+      if (!f) return;
+      S.driveRoot = { id: f.id, name: f.name }; S.tabs = []; S.active = 0; S.expanded = []; saveSettings(S);
+      return openVault(new DriveFS(f.id, f.name));
+    }
     if (isTauri) {
       const p = await TauriFS.pick();
       if (!p) return;
@@ -112,6 +125,34 @@ async function pickVault() {
     const b = new BrowserFS(h);
     if (await b.ensurePermission()) { S.tabs = []; S.expanded = []; saveSettings(S); openVault(b); }
   } catch (err) { if (err?.name !== 'AbortError') toast('폴더를 열지 못했어요: ' + (err.message || err)); }
+}
+
+async function pickDriveFolder() {
+  await signIn(true);
+  return new Promise((resolve) => {
+    const ov = $('#overlay'); ov.innerHTML = ''; ov.classList.remove('hidden');
+    const stack = [{ id: 'root', name: '내 드라이브' }];
+    const box = el('div', { class: 'modal wide drive-picker' }); ov.append(box);
+    const close = (v) => { ov.classList.add('hidden'); ov.innerHTML = ''; resolve(v); };
+    let suggest = [];
+    findFolders('Deep Ocean').then((f) => { suggest = f; draw(); }).catch(() => {});
+    async function draw() {
+      const here = stack[stack.length - 1];
+      box.innerHTML = '';
+      box.append(el('h3', { text: '볼트 폴더 고르기' }));
+      if (suggest.length) box.append(el('div', { class: 'muted small', text: '찾은 볼트' }), ...suggest.map((f) => el('div', { class: 'pick-row suggest', onclick: () => close(f) }, '★ ' + f.name)));
+      box.append(el('div', { class: 'crumbs' }, stack.map((c, i) => el('a', { onclick: () => { stack.length = i + 1; draw(); } }, c.name)).flatMap((a, i) => (i ? [' › ', a] : [a]))));
+      const list = el('div', { class: 'pick-list' }, el('div', { class: 'muted small pad', text: '불러오는 중…' }));
+      box.append(list, el('div', { class: 'modal-btns' }, el('button', { onclick: () => close(null) }, '취소'), here.id !== 'root' ? el('button', { class: 'primary', onclick: () => close(here) }, `「${here.name}」을 볼트로`) : null));
+      try {
+        const kids = await folderChildren(here.id);
+        list.innerHTML = '';
+        if (!kids.length) list.append(el('div', { class: 'muted small pad', text: '하위 폴더가 없어요' }));
+        for (const k of kids) list.append(el('div', { class: 'pick-row', onclick: () => { stack.push({ id: k.id, name: k.name }); draw(); } }, '📁 ' + k.name));
+      } catch (err) { list.innerHTML = ''; list.append(el('div', { class: 'pad', text: '불러오지 못했어요: ' + err.message })); }
+    }
+    draw();
+  });
 }
 
 async function openVault(f) {
@@ -139,7 +180,7 @@ async function openVault(f) {
 let pollTimer = null, polling = false;
 function startPolling() {
   clearInterval(pollTimer);
-  pollTimer = setInterval(poll, 3000);
+  pollTimer = setInterval(poll, fs?.kind === 'drive' ? 12000 : 3000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
   window.addEventListener('focus', poll);
 }
@@ -255,7 +296,7 @@ async function openPath(path, opts = {}) {
 }
 
 async function loadInto(path, { mode = 'read', line = null, sub = null, scroll = 0, noFocus = false } = {}) {
-  hideBanner(); cur.conflict = false;
+  hideBanner(); cur.conflict = false; closeFind();
   $('#empty').classList.add('hidden'); $('#doc-title-row').classList.remove('hidden');
   cur.path = path; cur.dirty = false;
   if (IMG.test(path)) {
@@ -277,6 +318,7 @@ async function loadInto(path, { mode = 'read', line = null, sub = null, scroll =
 }
 
 function setMode(mode, { line = null, sub = null, scroll = null, noFocus = false } = {}) {
+  if (findState) closeFind();
   if (active >= 0) tabs[active].mode = mode;
   S.mode = mode; saveSettings(S);
   $('#btn-mode').textContent = mode === 'edit' ? '👁' : '✎';
@@ -353,8 +395,11 @@ async function goFwd() {
   await leaveCurrent(); const nx = t.fwd.pop(); t.back.push({ path: t.path, scroll: t.scroll });
   t.path = nx.path; t.scroll = nx.scroll; await loadInto(t.path, { mode: t.mode, scroll: nx.scroll }); renderTabs(); persistTabs();
 }
+const closedTabs = [];
+async function reopenTab() { const p = closedTabs.pop(); if (p && vault.exists(p)) openPath(p, { newTab: true }); }
 async function closeTab(i) {
   if (i === active) await leaveCurrent();
+  if (tabs[i]) closedTabs.push(tabs[i].path);
   tabs.splice(i, 1);
   if (!tabs.length) { active = -1; showEmpty(); persistTabs(); return; }
   if (i < active || active >= tabs.length) active = Math.max(0, active - (i < active || active >= tabs.length ? 1 : 0));
@@ -426,7 +471,8 @@ async function openUrlOrRel(url, newTab) {
   if (r) openPath(r, { newTab });
 }
 function openExternalUrl(url) {
-  if (isTauri) window.__TAURI__.core.invoke('open_url', { url }).catch((e) => toast('열지 못했어요: ' + e));
+  if (isNative) openUrlNative(url).catch((e) => toast('열지 못했어요: ' + e.message));
+  else if (isTauri) window.__TAURI__.core.invoke('open_url', { url }).catch((e) => toast('열지 못했어요: ' + e));
   else window.open(url, '_blank', 'noopener');
 }
 async function createFromLink(target, newTab) {
@@ -535,13 +581,18 @@ function renderTree() {
   box.scrollTop = sc;
   highlightTree();
 }
-function highlightTree() {
+let revealed = null;
+function highlightTree(force = false) {
   $$('.tree-row.active').forEach((r) => r.classList.remove('active'));
   if (!cur.path) return;
-  // open the folders above the active note
-  const exp = new Set(S.expanded); let changed = false;
-  for (let d = dirName(cur.path); d; d = dirName(d)) if (!exp.has(d)) { exp.add(d); changed = true; }
-  if (changed) { S.expanded = [...exp]; saveSettings(S); renderTree(); return; }
+  // open the folders above the active note — only when a different note becomes active (or on request),
+  // so folding the active note's folder by hand stays folded
+  if (revealed !== cur.path || force) {
+    revealed = cur.path;
+    const exp = new Set(S.expanded); let changed = false;
+    for (let d = dirName(cur.path); d; d = dirName(d)) if (!exp.has(d)) { exp.add(d); changed = true; }
+    if (changed) { S.expanded = [...exp]; saveSettings(S); renderTree(); return; }
+  }
   const row = $(`.tree-row[data-path="${CSS.escape(cur.path)}"]`);
   if (row) { row.classList.add('active'); const box = $('#tree'); const r = row.getBoundingClientRect(), b = box.getBoundingClientRect(); if (r.top < b.top || r.bottom > b.bottom) row.scrollIntoView({ block: 'center' }); }
 }
@@ -825,9 +876,81 @@ const COMMANDS = () => [
   { label: '글자 크게', key: 'Ctrl+=', fn: () => setFont((S.fontSize || 16) + 1) },
   { label: '글자 작게', key: 'Ctrl+-', fn: () => setFont((S.fontSize || 16) - 1) },
   { label: '볼트 다시 읽기', fn: async () => { await vault.load(); renderTree(); renderTags(); renderSide(); toast('다시 읽었어요'); } },
-  { label: '설정', fn: openSettings },
+  { label: '설정', key: 'Ctrl+,', fn: openSettings },
+  { label: '단축키 목록', fn: showShortcuts },
+  { label: '닫은 탭 다시 열기', key: 'Ctrl+Shift+T', fn: reopenTab },
+  { label: '지금 노트에서 찾기', key: 'Ctrl+F', fn: () => findInNote() },
+  { label: '파일 목록 모두 접기', fn: collapseAll },
+  { label: '파일 목록에서 지금 노트 보기', fn: revealActive },
   { label: '업데이트 확인', fn: () => checkUpdate(true) },
 ];
+const SHORTCUTS = [
+  ['파일·이동', [['Ctrl+O', '빠른 열기'], ['Ctrl+P', '명령 목록'], ['Ctrl+N', '새 노트'], ['F2', '이름 바꾸기'], ['Ctrl+Shift+F', '전체 검색'], ['Ctrl+F', '지금 노트에서 찾기'], ['Ctrl+H', '찾아 바꾸기 (편집)'], ['Ctrl+E', '읽기 ↔ 편집'], ['Ctrl+Alt+← / →', '뒤로 / 앞으로 (Alt+← / → 도 됨)'], ['Ctrl+,', '설정']]],
+  ['탭', [['Ctrl+W', '탭 닫기'], ['Ctrl+Shift+T', '닫은 탭 다시 열기'], ['Ctrl+Tab / Ctrl+Shift+Tab', '다음 / 이전 탭'], ['Ctrl+1~8', '그 번호 탭'], ['Ctrl+9', '마지막 탭'], ['Ctrl+클릭 · 가운데 클릭', '새 탭으로 열기']]],
+  ['편집', [['Ctrl+B / Ctrl+I', '굵게 / 기울임'], ['Ctrl+K', '마크다운 링크'], ['Ctrl+L', '체크박스 만들기·체크'], ['Ctrl+/', '주석 %% %%'], ['Ctrl+D', '줄 삭제'], ['Ctrl+] / Ctrl+[', '들여쓰기 / 내어쓰기'], ['Alt+↑ / ↓', '줄 위·아래로 옮기기'], ['Alt+Enter', '커서 위치 링크 열기'], ['Ctrl+Enter', '커서 위치 링크를 새 탭으로'], ['Ctrl+Shift+[ / ]', '접기 / 펴기'], ['Ctrl+S', '바로 저장']]],
+  ['Wave Note 전용', [['Ctrl+\\', '왼쪽 패널 열기·닫기'], ['Ctrl+= / Ctrl+- / Ctrl+0', '글자 크게 / 작게 / 기본']]],
+];
+function showShortcuts() {
+  const body = el('div', { class: 'shortcuts' }, SHORTCUTS.map(([h, rows]) => el('div', {}, el('div', { class: 'sc-head', text: h }), rows.map(([k, d]) => el('div', { class: 'sc-row' }, el('kbd', { text: k }), el('span', { text: d }))))));
+  modal({ title: '단축키 (옵시디언 기본값과 같게 맞춤)', body, wide: true, buttons: [{ label: '닫기', value: true, primary: true }] });
+}
+
+// find in the current note (reading view); in the editor Ctrl+F opens CodeMirror's search
+let findState = null;
+function findInNote() {
+  if (!cur.path) return;
+  if (tabs[active]?.mode === 'edit') { editor.openSearch(); return; }
+  let bar = $('#findbar');
+  if (!bar) {
+    bar = el('div', { id: 'findbar' },
+      el('input', { id: 'find-input', placeholder: '이 노트에서 찾기', autocomplete: 'off' }),
+      el('span', { id: 'find-count', class: 'muted small' }),
+      el('button', { class: 'icon-btn small', title: '이전 (Shift+Enter)', onclick: () => findStep(-1) }, '↑'),
+      el('button', { class: 'icon-btn small', title: '다음 (Enter)', onclick: () => findStep(1) }, '↓'),
+      el('button', { class: 'icon-btn small', title: '닫기 (Esc)', onclick: closeFind }, '×'));
+    $('#center').prepend(bar);
+    const inp = $('#find-input');
+    inp.addEventListener('input', debounce(runFind, 120));
+    inp.addEventListener('keydown', (e) => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); } if (e.key === 'Escape') { e.preventDefault(); closeFind(); } });
+  }
+  bar.classList.remove('hidden');
+  const inp = $('#find-input'); const sel = String(window.getSelection() || '').trim();
+  if (sel && sel.length < 80) inp.value = sel;
+  inp.focus(); inp.select(); runFind();
+}
+function clearFindMarks() {
+  for (const m of $$('#viewer mark.find-hit')) m.replaceWith(document.createTextNode(m.textContent));
+  $('#viewer').normalize();
+}
+function runFind() {
+  clearFindMarks();
+  const q = $('#find-input').value; findState = { hits: [], i: -1 };
+  if (!q) { $('#find-count').textContent = ''; return; }
+  const low = q.toLowerCase(); const walker = document.createTreeWalker($('#viewer'), NodeFilter.SHOW_TEXT);
+  const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const n of nodes) {
+    const t = n.nodeValue; let idx = t.toLowerCase().indexOf(low); if (idx < 0) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    while (idx >= 0) {
+      frag.append(t.slice(last, idx)); const m = el('mark', { class: 'find-hit' }, t.slice(idx, idx + q.length)); frag.append(m); findState.hits.push(m);
+      last = idx + q.length; idx = t.toLowerCase().indexOf(low, last);
+    }
+    frag.append(t.slice(last)); n.replaceWith(frag);
+  }
+  findStep(1);
+}
+function findStep(d) {
+  if (!findState || !findState.hits.length) { $('#find-count').textContent = findState && $('#find-input').value ? '없음' : ''; return; }
+  findState.hits[findState.i]?.classList.remove('cur');
+  findState.i = (findState.i + d + findState.hits.length) % findState.hits.length;
+  const m = findState.hits[findState.i]; m.classList.add('cur'); m.scrollIntoView({ block: 'center' });
+  $('#find-count').textContent = `${findState.i + 1}/${findState.hits.length}`;
+}
+function closeFind() { $('#findbar')?.classList.add('hidden'); clearFindMarks(); findState = null; }
+
+function collapseAll() { S.expanded = []; saveSettings(S); revealed = cur.path; renderTree(); }
+function revealActive() { if (!cur.path) return; if (!S.leftOpen) { S.leftOpen = true; applyLayout(); } switchLeft('files'); highlightTree(true); }
+
 function commandPalette() { palette({ placeholder: '명령 찾기', items: COMMANDS(), onPick: (it) => it.fn() }); }
 function insertText(t) { if (tabs[active]?.mode !== 'edit') setMode('edit'); editor.insertAtCursor(t); }
 function setFont(px) { px = Math.max(12, Math.min(26, px)); S.fontSize = px; saveSettings(S); applyTheme(); editor.setFontSize(px); }
@@ -856,12 +979,12 @@ function switchRight(name) {
 }
 async function openSettings() {
   const body = el('div', { class: 'settings' },
-    el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '볼트 폴더' }), el('div', { class: 'muted small', text: fs ? (fs.root || fs.name) : '없음' })), el('button', { onclick: () => { $('#overlay').click(); pickVault(); } }, '바꾸기')),
+    el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '볼트 폴더' }), el('div', { class: 'muted small', text: fs ? (fs.root || fs.name) : '없음' })), el('button', { onclick: () => { $('#overlay').click(); setTimeout(pickVault, 50); } }, '바꾸기')),
     el('div', { class: 'set-row' }, el('b', { text: '테마' }), selectEl([['', '시스템 따라가기'], ['dark', '어둡게'], ['light', '밝게']], S.theme || '', (v) => { S.theme = v || undefined; applyTheme(); saveSettings(S); })),
     el('div', { class: 'set-row' }, el('b', { text: '글자 크기' }), selectEl([12, 13, 14, 15, 16, 17, 18, 20, 22, 24].map((n) => [String(n), n + 'px']), String(S.fontSize || 16), (v) => setFont(+v))),
     el('div', { class: 'set-row' }, el('b', { text: '새 노트 위치' }), selectEl([['here', '지금 노트와 같은 폴더'], ['root', '볼트 맨 위']], S.newNoteFolder || 'here', (v) => { S.newNoteFolder = v; saveSettings(S); })),
     el('div', { class: 'set-row' }, el('b', { text: '처음 열 때 보기' }), selectEl([['read', '읽기 보기'], ['edit', '편집']], S.mode || 'read', (v) => { S.mode = v; saveSettings(S); })),
-    el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '버전' }), el('div', { class: 'muted small', text: `Wave Note ${APP_VERSION}${isTauri ? (location.hostname === 'tauri.localhost' ? ' (오프라인 내장판)' : ' (온라인 최신판)') : ''}` })), el('button', { onclick: (e) => checkUpdate(true, e.target) }, '업데이트 확인')),
+    el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '버전' }), el('div', { class: 'muted small', text: `Wave Note ${APP_VERSION}${isTauri || isNative ? (/^(tauri\.)?localhost$/.test(location.hostname) ? ' (오프라인 내장판)' : ' (온라인 최신판)') : ''}` })), el('button', { onclick: (e) => checkUpdate(true, e.target) }, '업데이트 확인')),
   );
   await modal({ title: '설정', body, wide: true, buttons: [{ label: '닫기', value: true, primary: true }] });
 }
@@ -881,7 +1004,7 @@ async function checkUpdate(manual, btn) {
     if (!go) return;
     await saveNow();
     sessionStorage.removeItem('waveFresh'); sessionStorage.removeItem('waveLocal');
-    location.href = isTauri && location.hostname === 'tauri.localhost' ? REMOTE : location.href.split('#')[0];
+    location.href = (isTauri || isNative) && /^(tauri\.)?localhost$/.test(location.hostname) ? REMOTE : location.href.split('#')[0];
   } catch { if (manual) toast('업데이트를 확인하지 못했어요 (오프라인?)'); if (btn) { btn.disabled = false; btn.textContent = '업데이트 확인'; } }
 }
 
@@ -894,6 +1017,8 @@ function bindUI() {
   $('#btn-new').onclick = () => newNote();
   $('#btn-newdir').onclick = () => newFolder(cur.path ? dirName(cur.path) : '');
   $('#btn-settings').onclick = openSettings;
+  $('#btn-collapse').onclick = collapseAll;
+  $('#btn-reveal').onclick = revealActive;
   $$('#left .side-tabs [data-pane]').forEach((b) => (b.onclick = () => { switchLeft(b.dataset.pane); if (b.dataset.pane === 'search') $('#search-input').focus(); }));
   $$('#right .side-tabs [data-rpane]').forEach((b) => (b.onclick = () => switchRight(b.dataset.rpane)));
   switchRight(S.rightPane || 'backlinks');
@@ -941,23 +1066,29 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); newNote(); }
   else if (mod && !e.shiftKey && k === 'e') { e.preventDefault(); toggleMode(); }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); showSearch(); }
+  else if (mod && e.shiftKey && k === 't') { e.preventDefault(); reopenTab(); }
   else if (mod && k === 'w') { e.preventDefault(); if (active >= 0) closeTab(active); }
+  else if (mod && !e.shiftKey && k === 'f' && !inEditor) { e.preventDefault(); findInNote(); }
+  else if (mod && !e.shiftKey && k === 'h' && !inEditor) { e.preventDefault(); if (cur.path && tabs[active]?.mode !== 'edit') { setMode('edit'); renderTabs(); } setTimeout(() => editor.openSearch(), 30); }
+  else if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (mod && e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
+  else if (mod && e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goFwd(); }
   else if (mod && k === 's') { e.preventDefault(); saveNow(); }
   else if (mod && e.key === 'Tab') { e.preventDefault(); if (tabs.length > 1) leaveCurrent().then(() => showTab((active + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length)); }
   else if (mod && e.key === '\\') { e.preventDefault(); S.leftOpen = !S.leftOpen; applyLayout(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setFont((S.fontSize || 16) + 1); }
   else if (mod && e.key === '-') { e.preventDefault(); setFont((S.fontSize || 16) - 1); }
   else if (mod && e.key === '0') { e.preventDefault(); setFont(16); }
-  else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
-  else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goFwd(); }
+  else if (e.altKey && !mod && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
+  else if (e.altKey && !mod && e.key === 'ArrowRight') { e.preventDefault(); goFwd(); }
   else if (e.key === 'F2' && cur.path) { e.preventDefault(); renamePath(cur.path); }
-  else if (mod && /^[1-9]$/.test(e.key) && !inEditor) { e.preventDefault(); const i = Math.min(+e.key - 1, tabs.length - 1); if (i >= 0) leaveCurrent().then(() => showTab(i)); }
+  else if (mod && /^[1-9]$/.test(e.key)) { e.preventDefault(); const i = e.key === '9' ? tabs.length - 1 : Math.min(+e.key - 1, tabs.length - 1); if (i >= 0 && i !== active) leaveCurrent().then(() => showTab(i)); }
 }
 
 function setStatus(s) { $('#status-left').textContent = s; }
 
 boot().catch((err) => { console.error(err); toast('시작하지 못했어요: ' + (err.message || err), 8000); });
-if (isTauri) { setTimeout(() => checkUpdate(false), 8000); setInterval(() => checkUpdate(false), 60 * 60 * 1000); }
+if (isTauri || isNative) { setTimeout(() => checkUpdate(false), 8000); setInterval(() => checkUpdate(false), 60 * 60 * 1000); }
 
 // for tests
 window.__wave = { get vault() { return vault; }, get cur() { return cur; }, get tabs() { return tabs; }, openPath, toggleMode, saveNow, poll, doRename, openVault, newNote };

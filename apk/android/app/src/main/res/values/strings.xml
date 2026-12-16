@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Wave Note</string>
+    <string name="title_activity_main">Wave Note</string>
+    <string name="package_name">io.github.hyeandev.wavenote</string>
+    <string name="custom_url_scheme">io.github.hyeandev.wavenote</string>
+</resources>

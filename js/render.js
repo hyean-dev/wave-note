@@ -1,5 +1,5 @@
 // Markdown → HTML with Obsidian syntax: [[links]], ![[embeds]], #tags, ==highlight==, callouts, tasks, properties.
-import { MarkdownIt, taskLists, mark } from '../vendor/md.js';
+import { MarkdownIt, taskLists, mark, footnote } from '../vendor/md.js';
 import { splitFrontmatter, parseLinkText } from './vault.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -90,7 +90,7 @@ function lineAttrs(md) {
 }
 
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true, typographer: false })
-  .use(wikilinkPlugin).use(tagPlugin).use(mark).use(taskLists, { enabled: true, label: false }).use(calloutPlugin).use(lineAttrs);
+  .use(wikilinkPlugin).use(tagPlugin).use(mark).use(footnote).use(taskLists, { enabled: true, label: false }).use(calloutPlugin).use(lineAttrs);
 
 md.renderer.rules.table_open = (t, i, o, e, self) => '<div class="table-wrap">' + self.renderToken(t, i, o);
 md.renderer.rules.table_close = (t, i, o, e, self) => self.renderToken(t, i, o) + '</div>';

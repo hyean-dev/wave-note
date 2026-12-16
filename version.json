@@ -1,5 +1,18 @@
 {
-  "version": "0.1.0",
-  "notes": "첫 버전: 폴더 트리, 읽기/편집, [[링크]] 자동완성, 백링크, 검색, 빠른 열기",
-  "files": ["./", "index.html", "css/app.css", "js/app.js", "js/fs.js", "js/vault.js", "js/render.js", "js/editor.js", "vendor/cm.js", "vendor/md.js"]
+  "version": "0.2.0",
+  "notes": "옵시디언 단축키 맞춤, 노트에서 찾기(Ctrl+F), 닫은 탭 다시 열기, 접기, 각주, 폴더 접힘 수정, 휴대폰 앱(드라이브 연동)",
+  "files": [
+    "./",
+    "css/app.css",
+    "index.html",
+    "js/app.js",
+    "js/demo.js",
+    "js/drive.js",
+    "js/editor.js",
+    "js/fs.js",
+    "js/render.js",
+    "js/vault.js",
+    "vendor/cm.js",
+    "vendor/md.js"
+  ]
 }

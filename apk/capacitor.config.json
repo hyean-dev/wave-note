@@ -1,0 +1,15 @@
+{
+  "appId": "io.github.hyeandev.wavenote",
+  "appName": "Wave Note",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "url": "https://hyean-dev.github.io/wave-note/",
+    "errorPath": "index.html",
+    "allowNavigation": [
+      "hyean-dev.github.io"
+    ]
+  }
+}
