@@ -24,6 +24,11 @@ export class TauriFS {
   async read(rel) { return invoke('read_text', { path: this.abs(rel) }); }
   async readBytes(rel) { return new Uint8Array(await invoke('read_bytes', { path: this.abs(rel) })); }
   async write(rel, text) { return invoke('write_text', { path: this.abs(rel), text }); }
+  async writeBytes(rel, bytes) {
+    try { return await invoke('write_bytes', bytes, { headers: { path: encodeURIComponent(this.abs(rel)) } }); }
+    catch (e) { if (/not found|unknown|write_bytes/i.test(String(e))) throw new Error('이미지 저장은 Wave Note 앱을 새로 설치해야 쓸 수 있어요'); throw e; }
+  }
+  async reveal(rel) { return invoke('reveal_path', { path: this.abs(rel) }); }
   async mkdir(rel) { return invoke('make_dir', { path: this.abs(rel) }); }
   async rename(from, to) { return invoke('rename_path', { from: this.abs(from), to: this.abs(to) }); }
   async stat(rel) { return invoke('stat_path', { path: this.abs(rel) }); }
@@ -78,6 +83,7 @@ export class BrowserFS {
     return (await fh.getFile()).lastModified;
   }
   async mkdir(rel) { await this.dirOf(rel, true); }
+  async writeBytes(rel, bytes) { const fh = await this.fileOf(rel, true); const w = await fh.createWritable(); await w.write(bytes); await w.close(); return (await fh.getFile()).lastModified; }
   async stat(rel) { try { const f = await (await this.fileOf(rel)).getFile(); return { mtime: f.lastModified, size: f.size }; } catch { return null; } }
   async rename(from, to) {
     // copy then delete (folders recursively)
@@ -122,8 +128,9 @@ export class MemFS {
       ...[...this.files].map(([p, f]) => ({ path: p, dir: false, mtime: f.mtime, size: f.text.length }))];
   }
   async read(p) { const f = this.files.get(p); if (!f) throw new Error('없는 파일: ' + p); return f.text; }
-  async readBytes(p) { return new TextEncoder().encode(await this.read(p)); }
+  async readBytes(p) { if (this.bin?.has(p)) return this.bin.get(p); return new TextEncoder().encode(await this.read(p)); }
   async write(p, text) { const m = Math.max(Date.now(), (this.files.get(p)?.mtime || 0) + 1); this._put(p, text, m); return m; }
+  async writeBytes(p, bytes) { this.bin = this.bin || new Map(); this.bin.set(p, bytes); return this.write(p, '[binary]'); }
   async mkdir(p) { const parts = p.split('/'); for (let i = 1; i <= parts.length; i++) this.dirs.add(parts.slice(0, i).join('/')); }
   async stat(p) { const f = this.files.get(p); return f ? { mtime: f.mtime, size: f.text.length } : null; }
   async rename(from, to) {

@@ -8,6 +8,7 @@ import {
   searchKeymap, highlightSelectionMatches, openSearchPanel,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldKeymap, foldGutter, tags,
 } from '../vendor/cm.js';
+import { livePreview } from './livepreview.js';
 
 // ---- Obsidian-style editing commands ----
 /** toggle `mark` around the selection (Ctrl+B / Ctrl+I / Ctrl+/ comment) */
@@ -88,8 +89,10 @@ function linkAt(state, pos) {
   return null;
 }
 
-export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, getHeadings, fontSize, linkFor }) {
-  const wrapComp = new Compartment(); const themeComp = new Compartment();
+export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, getHeadings, fontSize, linkFor, lp, blockTargets, onFiles }) {
+  const wrapComp = new Compartment(); const themeComp = new Compartment(); const lpComp = new Compartment();
+  let lpOn = lp ? lp.enabled !== false : false;
+  const lpExt = lp ? livePreview(lp) : [];
   let silent = false; let curFont = fontSize || 16;
   const fontTheme = (px) => EditorView.theme({ '&': { fontSize: px + 'px' } });
 
@@ -103,6 +106,22 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
     const hash = typed.indexOf('#');
     const after = ctx.state.sliceDoc(ctx.pos, ctx.pos + 2);
     const close = after === ']]' ? '' : ']]';
+    if (hash >= 0 && typed[hash + 1] === '^' && blockTargets) {
+      // [[note#^ → paragraphs of that note; picking one without an id gives it one
+      const note = typed.slice(0, hash);
+      const bt = blockTargets(note); if (!bt) return null;
+      return {
+        from: from + hash + 2, filter: true,
+        options: bt.items.map((b) => ({
+          label: b.text.slice(0, 80) || '(빈 줄)', detail: b.id ? '^' + b.id : '', type: 'block', boost: b.id ? 50 : 0,
+          apply: async (view, _c, a, b2) => {
+            const id = b.id || await bt.assign(b);
+            const tail = view.state.sliceDoc(b2, b2 + 2) === ']]' ? '' : ']]';
+            view.dispatch({ changes: { from: a, to: b2, insert: id + tail }, selection: { anchor: a + id.length + tail.length } });
+          },
+        })),
+      };
+    }
     if (hash >= 0) {
       const note = typed.slice(0, hash);
       const hs = getHeadings(note) || [];
@@ -121,7 +140,7 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
   const extensions = [
         highlightSpecialChars(), history(), drawSelection(), dropCursor(), indentOnInput(), bracketMatching(),
         closeBrackets(), highlightActiveLine(), highlightSelectionMatches(),
-        markdown({ base: markdownLanguage }), syntaxHighlighting(hl), linkPlugin,
+        markdown({ base: markdownLanguage }), syntaxHighlighting(hl), linkPlugin, lpComp.of(lpOn ? lpExt : []),
         autocompletion({ override: [wikiComplete], activateOnTyping: true, icons: false }),
         wrapComp.of(EditorView.lineWrapping),
         themeComp.of(fontTheme(curFont)),
@@ -147,9 +166,24 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
           }
         }),
         EditorView.domEventHandlers({
+          // pasted / dropped image files → saved to the vault, ![[link]] inserted
+          paste: (e, v) => {
+            const files = [...(e.clipboardData?.files || [])];
+            if (!files.length || !onFiles) return false;
+            e.preventDefault();
+            onFiles(files).then((text) => { if (text) { const r = v.state.selection.main; v.dispatch({ changes: { from: r.from, to: r.to, insert: text }, selection: EditorSelection.cursor(r.from + text.length) }); } });
+            return true;
+          },
           // drag a note from the file tree → [[link]]
-          dragover: (e) => { if (e.dataTransfer?.types.includes('text/x-path')) { e.preventDefault(); return true; } return false; },
+          dragover: (e) => { if (e.dataTransfer?.types.includes('text/x-path') || e.dataTransfer?.types.includes('Files')) { e.preventDefault(); return true; } return false; },
           drop: (e, v) => {
+            const files = [...(e.dataTransfer?.files || [])];
+            if (files.length && onFiles) {
+              e.preventDefault();
+              const pos = v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head;
+              onFiles(files).then((text) => { if (text) v.dispatch({ changes: { from: pos, insert: text }, selection: EditorSelection.cursor(pos + text.length) }); });
+              return true;
+            }
             const p = e.dataTransfer?.getData('text/x-path'); if (!p || !linkFor) return false;
             e.preventDefault();
             const pos = v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head;
@@ -178,7 +212,7 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
     set(text, { line = null, keepHistory = false } = {}) {
       silent = true;
       if (keepHistory) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
-      else { view.setState(EditorState.create({ doc: text, extensions })); view.dispatch({ effects: themeComp.reconfigure(fontTheme(curFont)) }); } // fresh history per note
+      else { view.setState(EditorState.create({ doc: text, extensions })); view.dispatch({ effects: [themeComp.reconfigure(fontTheme(curFont)), lpComp.reconfigure(lpOn ? lpExt : [])] }); } // fresh history per note
       silent = false;
       if (line != null) this.gotoLine(line);
     },
@@ -188,6 +222,8 @@ export function createEditor(host, { onChange, onSave, onOpenLink, getTargets, g
       view.dispatch({ selection: EditorSelection.cursor(l.from), effects: EditorView.scrollIntoView(l.from, { y: 'start', yMargin: 60 }) });
     },
     focus() { view.focus(); },
+    setLivePreview(on) { lpOn = on; view.dispatch({ effects: lpComp.reconfigure(on ? lpExt : []) }); },
+    get livePreview() { return lpOn; },
     openSearch() { openSearchPanel(view); },
     setFontSize(px) { curFont = px; view.dispatch({ effects: themeComp.reconfigure(fontTheme(px)) }); },
     topLine() {

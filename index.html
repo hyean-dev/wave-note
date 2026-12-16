@@ -49,6 +49,7 @@
           <button data-pane="files" class="active" title="파일">파일</button>
           <button data-pane="search" title="검색 (Ctrl+Shift+F)">검색</button>
           <button data-pane="tags" title="태그">태그</button>
+          <button data-pane="bookmarks" title="북마크">북마크</button>
           <span class="spacer"></span>
           <button class="icon-btn small" id="btn-settings" title="설정 (Ctrl+,)">⚙</button>
         </div>
@@ -56,7 +57,10 @@
           <div class="tree-tools">
             <button class="icon-btn small" id="btn-new" title="새 노트 (Ctrl+N)">＋</button>
             <button class="icon-btn small" id="btn-newdir" title="새 폴더">⊞</button>
+            <button class="icon-btn small" id="btn-daily" title="오늘 데일리 노트">📅</button>
+            <button class="icon-btn small" id="btn-graph" title="그래프 보기 (Ctrl+G)">✳</button>
             <span class="spacer"></span>
+            <button class="icon-btn small" id="btn-sort" title="정렬">⇅</button>
             <button class="icon-btn small" id="btn-reveal" title="지금 노트 위치 보기">◎</button>
             <button class="icon-btn small" id="btn-collapse" title="모두 접기">⊟</button>
           </div>
@@ -68,6 +72,7 @@
           <div id="search-results"></div>
         </div>
         <div class="pane hidden" id="pane-tags"><div id="tag-list"></div></div>
+        <div class="pane hidden" id="pane-bookmarks"><div id="bookmark-list"></div></div>
         <div id="vault-name" class="muted small"></div>
       </aside>
       <section id="center">
@@ -78,6 +83,7 @@
           <div id="viewer" class="markdown"></div>
         </div>
         <div id="editor-host" class="hidden"></div>
+        <div id="graph-view" class="hidden"></div>
         <div id="empty" class="hidden">
           <div class="empty-box">
             <h2>Wave Note</h2>
@@ -85,15 +91,27 @@
           </div>
         </div>
       </section>
+      <section id="split" class="hidden">
+        <div class="split-head">
+          <button class="icon-btn small" id="split-back" title="뒤로">‹</button>
+          <span id="split-title"></span>
+          <button class="icon-btn small" id="split-swap" title="왼쪽과 바꾸기">⇄</button>
+          <button class="icon-btn small" id="split-edit" title="편집하러 가기 (새 탭)">✎</button>
+          <button class="icon-btn small" id="split-close" title="닫기">×</button>
+        </div>
+        <div id="split-view" class="markdown"></div>
+      </section>
       <aside id="right">
         <div class="side-tabs">
           <button data-rpane="backlinks" class="active">백링크</button>
           <button data-rpane="outgoing">나가는 링크</button>
           <button data-rpane="outline">개요</button>
+          <button data-rpane="graph">그래프</button>
         </div>
         <div class="pane" id="rpane-backlinks"></div>
         <div class="pane hidden" id="rpane-outgoing"></div>
         <div class="pane hidden" id="rpane-outline"></div>
+        <div class="pane hidden" id="rpane-graph"></div>
       </aside>
     </div>
     <footer id="status"><span id="status-left"></span><span class="spacer"></span><span id="status-right"></span></footer>

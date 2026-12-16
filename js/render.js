@@ -28,6 +28,7 @@ function wikilinkPlugin(md) {
         return `<img class="embed-img" data-embed="${esc(p)}" alt="${esc(target)}"${w}>`;
       }
       if (/\.md$/i.test(p)) return `<div class="transclude" data-transclude="${esc(p)}" data-sub="${esc(sub || '')}"></div>`;
+      if (/\.pdf$/i.test(p)) return `<div class="pdf-embed" data-pdf="${esc(p)}" data-sub="${esc(sub || '')}"></div>`;
       if (p) return `<a class="internal-link file-link" data-href="${esc(p)}">📎 ${esc(label)}</a>`;
       return `<span class="internal-link unresolved" data-target="${esc(target)}">${esc(label)}</span>`;
     }
@@ -81,6 +82,43 @@ function calloutPlugin(md) {
   });
 }
 
+// $inline$ and $$block$$ math (rendered later with KaTeX)
+function mathPlugin(md) {
+  md.inline.ruler.after('escape', 'math_inline', (state, silent) => {
+    const src = state.src; const pos = state.pos;
+    if (src.charCodeAt(pos) !== 0x24) return false;
+    if (src.charCodeAt(pos + 1) === 0x24) { // $$...$$ inline
+      const end = src.indexOf('$$', pos + 2); if (end < 0) return false;
+      if (!silent) { const t = state.push('math_block_inline', '', 0); t.content = src.slice(pos + 2, end); }
+      state.pos = end + 2; return true;
+    }
+    const next = src.charAt(pos + 1); if (!next || /\s/.test(next)) return false;
+    let end = pos + 1;
+    while ((end = src.indexOf('$', end)) >= 0) { if (src.charAt(end - 1) !== '\\') break; end++; }
+    if (end < 0 || /\s/.test(src.charAt(end - 1)) || /\d/.test(src.charAt(end + 1) || '')) return false;
+    if (!silent) { const t = state.push('math_inline', '', 0); t.content = src.slice(pos + 1, end); }
+    state.pos = end + 1; return true;
+  });
+  md.block.ruler.before('fence', 'math_block', (state, start, end, silent) => {
+    const s0 = state.bMarks[start] + state.tShift[start]; const line0 = state.src.slice(s0, state.eMarks[start]);
+    if (!line0.startsWith('$$')) return false;
+    const rest = line0.slice(2);
+    if (rest.trim().endsWith('$$') && rest.trim().length > 2) { if (!silent) { const t = state.push('math_block', 'div', 0); t.content = rest.trim().slice(0, -2); t.map = [start, start + 1]; } state.line = start + 1; return true; }
+    let n = start + 1; let body = rest ? [rest] : [];
+    for (; n < end; n++) {
+      const l = state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
+      if (l.trim().endsWith('$$')) { body.push(l.trim().slice(0, -2)); break; }
+      body.push(state.src.slice(state.bMarks[n], state.eMarks[n]));
+    }
+    if (n >= end) return false;
+    if (!silent) { const t = state.push('math_block', 'div', 0); t.content = body.join('\n'); t.map = [start, n + 1]; }
+    state.line = n + 1; return true;
+  });
+  md.renderer.rules.math_inline = (t, i) => `<span class="math math-inline" data-tex="${esc(t[i].content)}">${esc(t[i].content)}</span>`;
+  md.renderer.rules.math_block_inline = (t, i) => `<span class="math math-display" data-tex="${esc(t[i].content)}">${esc(t[i].content)}</span>`;
+  md.renderer.rules.math_block = (t, i) => `<div class="math math-display" data-tex="${esc(t[i].content)}">${esc(t[i].content)}</div>`;
+}
+
 /** data-line on blocks: task toggles, double-click to edit at the same spot */
 function lineAttrs(md) {
   md.core.ruler.push('line_attrs', (state) => {
@@ -90,8 +128,15 @@ function lineAttrs(md) {
 }
 
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true, typographer: false })
-  .use(wikilinkPlugin).use(tagPlugin).use(mark).use(footnote).use(taskLists, { enabled: true, label: false }).use(calloutPlugin).use(lineAttrs);
+  .use(wikilinkPlugin).use(tagPlugin).use(mark).use(footnote).use(taskLists, { enabled: true, label: false }).use(calloutPlugin).use(mathPlugin).use(lineAttrs);
 
+const defaultFence = md.renderer.rules.fence;
+md.renderer.rules.fence = (tokens, i, opts, env, self) => {
+  const t = tokens[i]; const lang = (t.info || '').trim().split(/\s+/)[0].toLowerCase();
+  if (lang === 'mermaid') return `<div class="mermaid-src" data-line="${t.map ? t.map[0] + (env.lineOffset || 0) : ''}" data-src="${esc(t.content)}"><pre>${esc(t.content)}</pre></div>`;
+  if (lang === 'math') return `<div class="math math-display" data-tex="${esc(t.content)}">${esc(t.content)}</div>`;
+  return defaultFence(tokens, i, opts, env, self);
+};
 md.renderer.rules.table_open = (t, i, o, e, self) => '<div class="table-wrap">' + self.renderToken(t, i, o);
 md.renderer.rules.table_close = (t, i, o, e, self) => self.renderToken(t, i, o) + '</div>';
 

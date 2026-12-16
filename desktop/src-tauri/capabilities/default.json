@@ -1,5 +1,5 @@
 {
   "identifier": "default",
   "windows": ["*"],
-  "permissions": ["core:default", "allow-list-vault", "allow-read-text", "allow-read-bytes", "allow-write-text", "allow-make-dir", "allow-rename-path", "allow-stat-path", "allow-open-path", "allow-open-url", "allow-pick-folder", "allow-get-settings", "allow-set-settings"]
+  "permissions": ["core:default", "allow-list-vault", "allow-read-text", "allow-read-bytes", "allow-write-text", "allow-write-bytes", "allow-reveal-path", "allow-make-dir", "allow-rename-path", "allow-stat-path", "allow-open-path", "allow-open-url", "allow-pick-folder", "allow-get-settings", "allow-set-settings"]
 }

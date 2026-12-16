@@ -86,6 +86,51 @@ async fn write_text(path: String, text: String) -> Result<f64, String> {
     Ok(std::fs::metadata(p).map(|m| mtime_ms(&m)).unwrap_or(0.0))
 }
 
+/// raw bytes in the request body, target path (URI-encoded) in the "path" header — for pasted images
+#[tauri::command]
+async fn write_bytes(request: tauri::ipc::Request<'_>) -> Result<f64, String> {
+    let enc = request
+        .headers()
+        .get("path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("path header missing")?
+        .to_string();
+    let path = percent_decode(&enc);
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        _ => return Err("raw body expected".into()),
+    };
+    let p = Path::new(&path);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(p, &bytes).map_err(|e| e.to_string())?;
+    Ok(std::fs::metadata(p).map(|m| mtime_ms(&m)).unwrap_or(0.0))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command]
+async fn reveal_path(path: String) -> Result<(), String> {
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn make_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())
@@ -172,8 +217,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            list_vault, read_text, read_bytes, write_text, make_dir, rename_path, stat_path,
-            open_path, open_url, pick_folder, get_settings, set_settings
+            list_vault, read_text, read_bytes, write_text, write_bytes, make_dir, rename_path, stat_path,
+            open_path, open_url, reveal_path, pick_folder, get_settings, set_settings
         ])
         .setup(|app| {
             make_main(app.handle());

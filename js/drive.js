@@ -151,6 +151,15 @@ export class DriveFS {
     return mtime;
   }
   async mkdir(path) { await this.folderId(path, true); }
+  async writeBytes(path, bytes) {
+    const i = path.lastIndexOf('/');
+    const parent = await this.folderId(i < 0 ? '' : path.slice(0, i));
+    const boundary = 'wave' + Math.random().toString(36).slice(2);
+    const meta = JSON.stringify({ name: path.slice(i + 1), parents: [parent] });
+    const body = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`, bytes, `\r\n--${boundary}--`]);
+    const f = await (await api(`${UPLOAD}files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + boundary }, body })).json();
+    const mtime = ms(f.modifiedTime); this.map.set(path, { id: f.id, dir: false, mtime, size: +f.size || bytes.length }); return mtime;
+  }
   async stat(path) {
     const e = this.map.get(path); if (!e) return null;
     try {

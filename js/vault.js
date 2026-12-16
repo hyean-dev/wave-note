@@ -262,6 +262,12 @@ export class Vault {
     if (isNew) this._rebuildNames();
     return st.mtime;
   }
+  async writeBytes(path, bytes) {
+    const mtime = await this.fs.writeBytes(path, bytes);
+    this.entries.set(path, { path, dir: false, mtime: mtime || Date.now(), size: bytes.length });
+    for (let d = dirName(path); d; d = dirName(d)) if (!this.entries.has(d)) this.entries.set(d, { path: d, dir: true, mtime: 0, size: 0 });
+    this._rebuildNames();
+  }
   async mkdir(path) {
     await this.fs.mkdir(path);
     for (let d = path; d; d = dirName(d)) if (!this.entries.has(d)) this.entries.set(d, { path: d, dir: true, mtime: 0, size: 0 });

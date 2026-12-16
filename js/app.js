@@ -4,8 +4,11 @@ import { Vault, isNote, stem, baseName, dirName, splitFrontmatter } from './vaul
 import { renderNote, renderSection, esc } from './render.js';
 import { createEditor } from './editor.js';
 import { isNative, DriveFS, signIn, folderChildren, findFolders, openUrlNative } from './drive.js';
+import { renderPdf, highlightCode, renderMath, renderMermaid, snapshot, snapshots, renameSnapshots, diffLines, formatDate, fillTemplate } from './extras.js';
+import { GraphView, graphData } from './graph.js';
+import { yaml } from '../vendor/md.js';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 const REMOTE = 'https://hyean-dev.github.io/wave-note/';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -21,6 +24,10 @@ const el = (tag, attrs = {}, ...kids) => {
 };
 const debounce = (fn, ms) => { let t; const f = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; f.flush = () => { clearTimeout(t); return fn(); }; f.cancel = () => clearTimeout(t); return f; };
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
+const PDF = /\.pdf$/i;
+const inAppPdf = (p) => PDF.test(p) && S.pdfOpen !== 'external';
+const isViewer = (p) => IMG.test(p) || inAppPdf(p);
+const label = (p) => (isNote(p) ? stem(p) : baseName(p));
 
 let S = {};            // settings (persisted)
 let fs = null, vault = null, editor = null;
@@ -28,6 +35,7 @@ const tabs = [];       // { path, mode, back: [], fwd: [], scroll: 0 }
 let active = -1;
 const cur = { path: null, text: '', mtime: 0, dirty: false, conflict: false };
 const blobCache = new Map();
+const blockCache = new Map();
 
 // ---------------- toast / modal ----------------
 function toast(msg, ms = 2600) {
@@ -70,6 +78,21 @@ async function boot() {
     onSave: () => saveNow(),
     onOpenLink: (l, newTab) => typeof l === 'string' ? openLinkText(l, newTab) : openUrlOrRel(l.url, newTab),
     getTargets: () => vault ? vault.linkTargets() : [],
+    lp: {
+      enabled: S.livePreview !== false,
+      resolveLink: (t) => vault ? vault.resolve(t, cur.path) : null,
+      openLink: (raw, nt) => openLinkText(raw, nt),
+      openUrl: (u, nt) => openUrlOrRel(u, nt),
+      imageUrl: async (t) => { const p = vault?.exists(t) ? t : vault?.resolve(t, cur.path); return p ? blobUrl(p) : null; },
+      renderBlock: (mdText) => {
+        const key = cur.path + '\n' + mdText; if (blockCache.has(key)) return blockCache.get(key);
+        const d = document.createElement('div'); renderNote(d, mdText, env()); const html = d.innerHTML;
+        if (blockCache.size > 300) blockCache.delete(blockCache.keys().next().value);
+        blockCache.set(key, html); return html;
+      },
+    },
+    onFiles: (files) => saveAttachments(files),
+    blockTargets: (note) => blockTargets(note),
     linkFor: (p) => isNote(p) ? '[[' + stem(p) + ']]' : (IMG.test(p) ? '![[' + baseName(p) + ']]' : '[[' + baseName(p) + ']]'),
     getHeadings: (note) => { const p = note ? vault.resolve(note, cur.path) : cur.path; return p && vault.notes.get(p)?.parsed.headings; },
   });
@@ -174,6 +197,8 @@ async function openVault(f) {
   if (tabs.length) { active = Math.min(S.active || 0, tabs.length - 1); await showTab(active); }
   else showEmpty();
   startPolling();
+  loadBookmarks();
+  if (S.splitPath && vault.exists(S.splitPath)) openSplit(S.splitPath, { noHistory: true });
 }
 
 // ---------------- polling for changes made elsewhere (Drive sync, Claude) ----------------
@@ -200,6 +225,8 @@ async function poll() {
       } else if (n) cur.mtime = n.mtime;
     }
     renderSide();
+    if (split.path && (r.changed.includes(split.path) || r.removed.includes(split.path))) { if (vault.exists(split.path)) openSplit(split.path, { noHistory: true }); else closeSplit(); }
+    if (graph) { const d = graphData(vault, { orphans: S.graphOrphans !== false, unresolved: !!S.graphUnresolved }); graph.setData(d.nodes, d.links, true); }
   } finally { polling = false; }
 }
 
@@ -238,6 +265,7 @@ async function saveNow(force = false) {
       }
     }
     const path = cur.path;
+    snapshot(path, vault.notes.get(path)?.text ?? cur.text).catch(() => {});
     cur.mtime = await vault.write(path, text);
     if (cur.path === path) { cur.text = text; if (editor.value === text) cur.dirty = false; }
     renderTabs(); setStatus('저장됨 ' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -278,7 +306,8 @@ async function leaveCurrent() {
 /** open a vault path. opts: newTab, line, sub, mode, noHistory */
 async function openPath(path, opts = {}) {
   if (!path) return;
-  if (!isNote(path) && !IMG.test(path)) { try { await fs.openExternal(path); } catch (err) { toast('열지 못했어요: ' + (err.message || err)); } return; }
+  if (opts.split) return openSplit(path, opts);
+  if (!isNote(path) && !isViewer(path)) { try { await fs.openExternal(path); } catch (err) { toast('열지 못했어요: ' + (err.message || err)); } return; }
   if (cur.path === path && !opts.newTab && active >= 0) { if (opts.line != null || opts.sub) jumpTo(opts); return; }
   await leaveCurrent();
   if (opts.newTab || active < 0) {
@@ -291,6 +320,7 @@ async function openPath(path, opts = {}) {
     t.path = path; t.scroll = 0; if (opts.mode) t.mode = opts.mode;
   }
   await loadInto(path, { mode: tabs[active].mode, ...opts });
+  if (opts.highlight && tabs[active].mode !== 'edit' && isNote(path)) { findInNote(); $('#find-input').value = opts.highlight; runFind(); if (opts.line != null) scrollViewToLine(opts.line); }
   S.recent = [path, ...(S.recent || []).filter((p) => p !== path)].slice(0, 30);
   renderTabs(); persistTabs();
 }
@@ -299,12 +329,16 @@ async function loadInto(path, { mode = 'read', line = null, sub = null, scroll =
   hideBanner(); cur.conflict = false; closeFind();
   $('#empty').classList.add('hidden'); $('#doc-title-row').classList.remove('hidden');
   cur.path = path; cur.dirty = false;
-  if (IMG.test(path)) {
+  if (isViewer(path)) {
     cur.text = ''; cur.mtime = 0;
-    $('#editor-host').classList.add('hidden');
+    $('#editor-host').classList.add('hidden'); document.body.classList.remove('editing');
     placeTitle(false); $('#reader').classList.remove('hidden'); const v = $('#viewer'); v.innerHTML = '';
-    const img = el('img', { class: 'image-view', alt: baseName(path) }); v.append(img);
-    blobUrl(path).then((u) => { img.src = u; });
+    if (IMG.test(path)) { const img = el('img', { class: 'image-view', alt: baseName(path) }); v.append(img); blobUrl(path).then((u) => { img.src = u; }); }
+    else {
+      const box = el('div', { class: 'pdf-full' }); v.append(box);
+      const pg = /page=(\d+)/.exec(sub || ''); 
+      fs.readBytes(path).then((b) => renderPdf(box, b, { page: pg ? +pg[1] : 1, externalLabel: '기본 앱(Wave PDF)으로 열기', onOpenExternal: () => fs.openExternal(path) })).catch((e) => { box.textContent = 'PDF를 열지 못했어요: ' + e.message; });
+    }
     $('#doc-title').value = baseName(path);
     renderSide(); highlightTree(); return;
   }
@@ -340,7 +374,7 @@ function setMode(mode, { line = null, sub = null, scroll = null, noFocus = false
   }
 }
 function toggleMode() {
-  if (!cur.path || IMG.test(cur.path)) return;
+  if (!cur.path || isViewer(cur.path)) return;
   const t = tabs[active]; const goingEdit = t.mode !== 'edit';
   if (goingEdit) { const line = topVisibleLine(); setMode('edit', { line }); }
   else { const line = editor.topLine(); if (cur.dirty) saveNow(); cur.text = editor.value; setMode('read', { line }); }
@@ -413,7 +447,7 @@ function renderTabs() {
     const tab = el('div', { class: 'tab' + (i === active ? ' active' : ''), title: t.path, draggable: 'true',
       onclick: () => { if (i !== active) leaveCurrent().then(() => showTab(i)); },
       onauxclick: (e) => { if (e.button === 1) closeTab(i); } },
-      el('span', { class: 'tab-name', text: IMG.test(t.path) ? baseName(t.path) : stem(t.path) }),
+      el('span', { class: 'tab-name', text: label(t.path) }),
       el('span', { class: 'tab-x' + (dirty ? ' dirty' : ''), title: '닫기 (Ctrl+W)', onclick: (e) => { e.stopPropagation(); closeTab(i); } }, dirty ? '●' : '×'));
     tab.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-tab', String(i)); });
     tab.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-tab')) e.preventDefault(); });
@@ -425,7 +459,7 @@ function renderTabs() {
     box.append(tab);
   });
   $('#btn-back').disabled = !tabs[active]?.back.length; $('#btn-fwd').disabled = !tabs[active]?.fwd.length;
-  document.title = cur.path ? (IMG.test(cur.path) ? baseName(cur.path) : stem(cur.path)) + ' - Wave Note' : 'Wave Note';
+  document.title = cur.path ? label(cur.path) + ' - Wave Note' : 'Wave Note';
 }
 
 // ---------------- reading view ----------------
@@ -436,6 +470,14 @@ function renderView() {
   hydrate(v, 0);
 }
 function hydrate(root, depth) {
+  highlightCode(root).catch(() => {});
+  renderMath(root).catch((e) => console.warn(e));
+  renderMermaid(root, document.documentElement.dataset.theme === 'dark').catch((e) => console.warn(e));
+  for (const box of $$('.pdf-embed', root)) {
+    if (box.dataset.done) continue; box.dataset.done = '1';
+    const p = box.dataset.pdf; const pg = /page=(\d+)/.exec(box.dataset.sub || '');
+    fs.readBytes(p).then((b) => renderPdf(box, b, { page: pg ? +pg[1] : 1, maxHeight: '70vh', externalLabel: '크게 보기', onOpenExternal: () => openPath(p, { newTab: true }) })).catch((e) => { box.textContent = 'PDF를 열지 못했어요: ' + e.message; });
+  }
   for (const img of $$('img.embed-img', root)) { const p = img.dataset.embed; if (p) blobUrl(p).then((u) => { img.src = u; }).catch(() => img.classList.add('broken')); else img.classList.add('broken'); }
   for (const box of $$('.transclude', root)) {
     const p = box.dataset.transclude; const n = vault.notes.get(p);
@@ -491,6 +533,7 @@ function onViewerClick(e) {
   if (a.matches('.callout-title')) { a.parentElement.classList.toggle('collapsed'); return; }
   e.preventDefault();
   const newTab = e.ctrlKey || e.metaKey || e.button === 1;
+  if ((e.ctrlKey || e.metaKey) && e.altKey && a.dataset.href) return openSplit(a.dataset.href, { sub: a.dataset.sub || null });
   if (a.classList.contains('tag')) { showSearch('tag:' + a.dataset.tag); return; }
   if (a.dataset.external) return openExternalUrl(a.dataset.external);
   if (a.classList.contains('internal-link')) {
@@ -567,7 +610,7 @@ function renderTree() {
       parent.append(row);
       if (open) draw(d, depth + 1, parent);
     }
-    const files = node.files.slice().sort((a, b) => baseName(a).localeCompare(baseName(b), 'ko', { numeric: true }));
+    const files = sortFiles(node.files.slice());
     for (const f of files) {
       const note = isNote(f);
       const row = el('div', { class: 'tree-row file' + (note ? '' : ' other'), style: `padding-left:${22 + depth * 14}px`, 'data-path': f, draggable: 'true', title: f },
@@ -610,6 +653,9 @@ function setupTreeEvents() {
     if (row) {
       if (!isDir) items.push({ label: '새 탭으로 열기', fn: () => openPath(path, { newTab: true }) });
       items.push('-', { label: '이름 바꾸기', fn: () => renamePath(path) }, { label: '옮기기…', fn: () => movePath(path) }, { label: '경로 복사', fn: () => navigator.clipboard?.writeText(path).then(() => toast('복사했어요')) });
+      if (!isDir) items.push({ label: '옆에 열기 (화면 나누기)', fn: () => openSplit(path) });
+      items.push({ label: bmHas(path) ? '북마크에서 빼기' : '북마크', fn: () => toggleBookmark(path) });
+      if (fs.reveal) items.push({ label: '탐색기에서 보기', fn: () => fs.reveal(path).catch(() => toast('앱을 새로 설치하면 쓸 수 있어요')) });
       if (!isDir && isNote(path)) items.push({ label: '링크 복사 [[ ]]', fn: () => navigator.clipboard?.writeText('[[' + stem(path) + ']]').then(() => toast('복사했어요')) });
       items.push('-', { label: '삭제 (볼트 .trash로)', danger: true, fn: () => deletePath(path) });
     }
@@ -688,11 +734,12 @@ async function doRename(from, to) {
     const r = await vault.rename(from, to);
     const map = (p) => (p === from ? to : p.startsWith(from + '/') ? to + p.slice(from.length) : p);
     for (const t of tabs) { t.path = map(t.path); t.back.forEach((b) => (b.path = map(b.path))); t.fwd.forEach((b) => (b.path = map(b.path))); }
-    S.recent = (S.recent || []).map(map);
+    S.recent = (S.recent || []).map(map); renameSnapshots(from, to).catch(() => {});
+    if (split.path) split.path = map(split.path);
     if (cur.path) cur.path = map(cur.path);
     if (cur.path && vault.notes.get(cur.path)) { cur.text = vault.notes.get(cur.path).text; cur.mtime = vault.notes.get(cur.path).mtime; }
     renderTree(); renderTabs(); persistTabs();
-    if (cur.path) { $('#doc-title').value = IMG.test(cur.path) ? baseName(cur.path) : stem(cur.path); refreshView(true); renderSide(); }
+    if (cur.path) { $('#doc-title').value = label(cur.path); refreshView(true); renderSide(); }
     if (r.links) toast(`링크 ${r.links}개(노트 ${r.files}개)도 새 이름으로 고쳤어요`);
   } catch (err) { toast('옮기지 못했어요: ' + (err.message || err), 4000); }
 }
@@ -711,7 +758,7 @@ async function deletePath(path) {
 }
 async function renameFromTitle() {
   const t = $('#doc-title'); if (!cur.path) return;
-  const isImg = IMG.test(cur.path);
+  const isImg = !isNote(cur.path);
   const old = isImg ? baseName(cur.path) : stem(cur.path);
   const name = t.value.trim();
   if (!name || name === old) { t.value = old; return; }
@@ -723,6 +770,7 @@ async function renameFromTitle() {
 const renderSideSoon = debounce(() => renderSide(), 400);
 function renderSide() {
   if (!vault) return;
+  renderLocalGraph();
   const p = cur.path;
   // backlinks
   const bl = $('#rpane-backlinks'); bl.innerHTML = '';
@@ -766,7 +814,24 @@ function renderTags() {
   const box = $('#tag-list'); if (!box || !vault) return; box.innerHTML = '';
   const tags = vault.tags();
   if (!tags.length) box.append(el('div', { class: 'muted small pad', text: '태그가 없어요' }));
-  for (const [t, ps] of tags) box.append(el('div', { class: 'tag-row', onclick: () => showSearch('tag:' + t) }, el('span', { class: 'tag' }, '#' + t), el('span', { class: 'muted small' }, String(ps.length))));
+  // nested tags (#회계/분개) as a tree, counts include children
+  const root = { kids: new Map(), count: 0, full: '' };
+  for (const [t, ps] of tags) {
+    let n = root; let acc = '';
+    for (const part of t.split('/')) { acc = acc ? acc + '/' + part : part; if (!n.kids.has(part)) n.kids.set(part, { kids: new Map(), count: 0, own: 0, full: acc }); n = n.kids.get(part); n.count += ps.length; }
+    n.own = ps.length;
+  }
+  const open = new Set(S.tagOpen || []);
+  const draw = (node, depth) => {
+    for (const [name, k] of [...node.kids].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], 'ko'))) {
+      const has = k.kids.size > 0; const isOpen = open.has(k.full);
+      box.append(el('div', { class: 'tag-row', style: `padding-left:${12 + depth * 14}px` },
+        el('span', { class: 'caret', onclick: (e) => { e.stopPropagation(); if (!has) return; isOpen ? open.delete(k.full) : open.add(k.full); S.tagOpen = [...open]; saveSettings(S); renderTags(); } }, has ? (isOpen ? '▾' : '▸') : ''),
+        el('span', { class: 'tag', onclick: () => showSearch('tag:' + k.full) }, '#' + name), el('span', { class: 'spacer' }), el('span', { class: 'muted small' }, String(k.count))));
+      if (has && isOpen) draw(k, depth + 1);
+    }
+  };
+  draw(root, 0);
 }
 
 // ---------------- search ----------------
@@ -786,8 +851,9 @@ const runSearch = debounce(() => {
   const mark = (s) => { let h = esc(s); for (const t of terms) if (t) h = h.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => `<mark>${m}</mark>`); return h; };
   for (const r of res) {
     const item = el('div', { class: 'side-item' }, el('div', { class: 'side-title', html: mark(stem(r.path)) }), el('div', { class: 'side-path muted small', text: dirName(r.path) }));
-    item.onclick = (e) => openPath(r.path, { newTab: e.ctrlKey });
-    for (const sn of r.snippets) item.append(el('div', { class: 'side-ctx', html: mark(sn.text), onclick: (e) => { e.stopPropagation(); openPath(r.path, { line: sn.line, newTab: e.ctrlKey }); } }));
+    const hl = terms.filter(Boolean).sort((a, b) => b.length - a.length)[0] || null;
+    item.onclick = (e) => openPath(r.path, { newTab: e.ctrlKey, highlight: hl });
+    for (const sn of r.snippets) item.append(el('div', { class: 'side-ctx', html: mark(sn.text), onclick: (e) => { e.stopPropagation(); openPath(r.path, { line: sn.line, newTab: e.ctrlKey, highlight: hl }); } }));
     box.append(item);
   }
 }, 180);
@@ -877,6 +943,20 @@ const COMMANDS = () => [
   { label: '글자 작게', key: 'Ctrl+-', fn: () => setFont((S.fontSize || 16) - 1) },
   { label: '볼트 다시 읽기', fn: async () => { await vault.load(); renderTree(); renderTags(); renderSide(); toast('다시 읽었어요'); } },
   { label: '설정', key: 'Ctrl+,', fn: openSettings },
+  { label: '그래프 보기', key: 'Ctrl+G', fn: () => toggleGraph(true) },
+  { label: '지금 노트 주변 그래프 (오른쪽 패널)', fn: () => { S.rightOpen = true; applyLayout(); switchRight('graph'); renderLocalGraph(); } },
+  { label: '실시간 미리보기 ↔ 소스 모드', fn: toggleSourceMode },
+  { label: '지금 노트를 옆에 열기 (화면 나누기)', fn: () => cur.path && openSplit(cur.path) },
+  { label: '옆 화면 닫기', fn: closeSplit },
+  { label: '오늘 데일리 노트', fn: () => openDaily(0) },
+  { label: '어제 데일리 노트', fn: () => openDaily(-1) },
+  { label: '내일 데일리 노트', fn: () => openDaily(1) },
+  { label: '템플릿 넣기', fn: insertTemplate },
+  { label: '북마크 / 북마크 빼기', fn: () => toggleBookmark() },
+  { label: '속성 편집', fn: editProperties },
+  { label: '파일 복구 (이전 버전 보기)', fn: fileRecovery },
+  { label: '파일 목록 정렬 바꾸기', fn: () => { const b = $('#btn-sort').getBoundingClientRect(); sortMenu({ clientX: b.left, clientY: b.bottom }); } },
+  { label: '탐색기에서 보기', fn: () => cur.path && fs.reveal && fs.reveal(cur.path).catch(() => toast('앱을 새로 설치하면 쓸 수 있어요')) },
   { label: '단축키 목록', fn: showShortcuts },
   { label: '닫은 탭 다시 열기', key: 'Ctrl+Shift+T', fn: reopenTab },
   { label: '지금 노트에서 찾기', key: 'Ctrl+F', fn: () => findInNote() },
@@ -885,7 +965,7 @@ const COMMANDS = () => [
   { label: '업데이트 확인', fn: () => checkUpdate(true) },
 ];
 const SHORTCUTS = [
-  ['파일·이동', [['Ctrl+O', '빠른 열기'], ['Ctrl+P', '명령 목록'], ['Ctrl+N', '새 노트'], ['F2', '이름 바꾸기'], ['Ctrl+Shift+F', '전체 검색'], ['Ctrl+F', '지금 노트에서 찾기'], ['Ctrl+H', '찾아 바꾸기 (편집)'], ['Ctrl+E', '읽기 ↔ 편집'], ['Ctrl+Alt+← / →', '뒤로 / 앞으로 (Alt+← / → 도 됨)'], ['Ctrl+,', '설정']]],
+  ['파일·이동', [['Ctrl+O', '빠른 열기'], ['Ctrl+P', '명령 목록'], ['Ctrl+N', '새 노트'], ['F2', '이름 바꾸기'], ['Ctrl+Shift+F', '전체 검색'], ['Ctrl+F', '지금 노트에서 찾기'], ['Ctrl+H', '찾아 바꾸기 (편집)'], ['Ctrl+E', '읽기 ↔ 편집'], ['Ctrl+Alt+← / →', '뒤로 / 앞으로 (Alt+← / → 도 됨)'], ['Ctrl+,', '설정'], ['Ctrl+G', '그래프 보기'], ['Ctrl+Alt+클릭', '옆 화면에 열기']]],
   ['탭', [['Ctrl+W', '탭 닫기'], ['Ctrl+Shift+T', '닫은 탭 다시 열기'], ['Ctrl+Tab / Ctrl+Shift+Tab', '다음 / 이전 탭'], ['Ctrl+1~8', '그 번호 탭'], ['Ctrl+9', '마지막 탭'], ['Ctrl+클릭 · 가운데 클릭', '새 탭으로 열기']]],
   ['편집', [['Ctrl+B / Ctrl+I', '굵게 / 기울임'], ['Ctrl+K', '마크다운 링크'], ['Ctrl+L', '체크박스 만들기·체크'], ['Ctrl+/', '주석 %% %%'], ['Ctrl+D', '줄 삭제'], ['Ctrl+] / Ctrl+[', '들여쓰기 / 내어쓰기'], ['Alt+↑ / ↓', '줄 위·아래로 옮기기'], ['Alt+Enter', '커서 위치 링크 열기'], ['Ctrl+Enter', '커서 위치 링크를 새 탭으로'], ['Ctrl+Shift+[ / ]', '접기 / 펴기'], ['Ctrl+S', '바로 저장']]],
   ['Wave Note 전용', [['Ctrl+\\', '왼쪽 패널 열기·닫기'], ['Ctrl+= / Ctrl+- / Ctrl+0', '글자 크게 / 작게 / 기본']]],
@@ -977,16 +1057,31 @@ function switchRight(name) {
   $$('#right .side-tabs [data-rpane]').forEach((b) => b.classList.toggle('active', b.dataset.rpane === name));
   $$('#right .pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'rpane-' + name));
 }
+function toggleSourceMode() {
+  S.livePreview = !(S.livePreview !== false); saveSettings(S); editor.setLivePreview(S.livePreview);
+  toast(S.livePreview ? '실시간 미리보기로 편집해요' : '소스 모드로 편집해요');
+}
 async function openSettings() {
   const body = el('div', { class: 'settings' },
     el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '볼트 폴더' }), el('div', { class: 'muted small', text: fs ? (fs.root || fs.name) : '없음' })), el('button', { onclick: () => { $('#overlay').click(); setTimeout(pickVault, 50); } }, '바꾸기')),
     el('div', { class: 'set-row' }, el('b', { text: '테마' }), selectEl([['', '시스템 따라가기'], ['dark', '어둡게'], ['light', '밝게']], S.theme || '', (v) => { S.theme = v || undefined; applyTheme(); saveSettings(S); })),
     el('div', { class: 'set-row' }, el('b', { text: '글자 크기' }), selectEl([12, 13, 14, 15, 16, 17, 18, 20, 22, 24].map((n) => [String(n), n + 'px']), String(S.fontSize || 16), (v) => setFont(+v))),
     el('div', { class: 'set-row' }, el('b', { text: '새 노트 위치' }), selectEl([['here', '지금 노트와 같은 폴더'], ['root', '볼트 맨 위']], S.newNoteFolder || 'here', (v) => { S.newNoteFolder = v; saveSettings(S); })),
+    el('div', { class: 'set-row' }, el('b', { text: '편집 방식' }), selectEl([['lp', '실시간 미리보기'], ['src', '소스 모드']], S.livePreview === false ? 'src' : 'lp', (v) => { S.livePreview = v === 'lp'; saveSettings(S); editor.setLivePreview(S.livePreview); })),
+    el('div', { class: 'set-row' }, el('b', { text: 'PDF 열기' }), selectEl([['app', '앱 안에서 보기'], ['external', '기본 앱(Wave PDF)으로']], S.pdfOpen || 'app', (v) => { S.pdfOpen = v; saveSettings(S); })),
+    textSetting('첨부 파일 폴더', 'attachFolder', '첨부파일', '붙여넣은 이미지가 저장될 곳 (비우면 볼트 맨 위)'),
+    textSetting('템플릿 폴더', 'templateFolder', vault ? templateFolder() : '90_Systems/템플릿', ''),
+    textSetting('데일리 노트 폴더', 'dailyFolder', '', '비우면 볼트 맨 위'),
+    textSetting('데일리 노트 이름 형식', 'dailyFormat', 'YYYY-MM-DD', 'YYYY 연 · MM 월 · DD 일 · ddd 요일'),
+    textSetting('데일리 노트 템플릿', 'dailyTemplate', '', '템플릿 노트 이름 (비우면 빈 노트)'),
     el('div', { class: 'set-row' }, el('b', { text: '처음 열 때 보기' }), selectEl([['read', '읽기 보기'], ['edit', '편집']], S.mode || 'read', (v) => { S.mode = v; saveSettings(S); })),
     el('div', { class: 'set-row' }, el('div', {}, el('b', { text: '버전' }), el('div', { class: 'muted small', text: `Wave Note ${APP_VERSION}${isTauri || isNative ? (/^(tauri\.)?localhost$/.test(location.hostname) ? ' (오프라인 내장판)' : ' (온라인 최신판)') : ''}` })), el('button', { onclick: (e) => checkUpdate(true, e.target) }, '업데이트 확인')),
   );
   await modal({ title: '설정', body, wide: true, buttons: [{ label: '닫기', value: true, primary: true }] });
+}
+function textSetting(title, key, def, hint) {
+  const inp = el('input', { value: S[key] ?? def, placeholder: def, onchange: () => { S[key] = inp.value.trim(); saveSettings(S); } });
+  return el('div', { class: 'set-row' }, el('div', {}, el('b', { text: title }), hint ? el('div', { class: 'muted small', text: hint }) : null), inp);
 }
 function selectEl(opts, value, onChange) {
   const s = el('select', { onchange: () => onChange(s.value) }, opts.map(([v, l]) => el('option', { value: v, selected: v === value }, l)));
@@ -1008,6 +1103,298 @@ async function checkUpdate(manual, btn) {
   } catch { if (manual) toast('업데이트를 확인하지 못했어요 (오프라인?)'); if (btn) { btn.disabled = false; btn.textContent = '업데이트 확인'; } }
 }
 
+// ---------------- attachments (pasted / dropped files) ----------------
+async function saveAttachments(files) {
+  if (!vault) return '';
+  const folder = (S.attachFolder ?? '첨부파일').replace(/^\/+|\/+$/g, '');
+  const out = [];
+  for (const f of files) {
+    const ext = (f.name.match(/\.([a-z0-9]+)$/i) || [, f.type.split('/')[1] || 'bin'])[1].toLowerCase().replace('jpeg', 'jpg');
+    const base = f.type.startsWith('image/') && (!f.name || /^image\.\w+$/.test(f.name)) ? 'Pasted image ' + formatDate('YYYYMMDDHHmmss') : f.name.replace(/\.[^.]+$/, '');
+    let p = (folder ? folder + '/' : '') + base + '.' + ext; let i = 1;
+    while (vault.exists(p)) p = (folder ? folder + '/' : '') + base + ' ' + (i++) + '.' + ext;
+    try { await vault.writeBytes(p, new Uint8Array(await f.arrayBuffer())); out.push((IMG.test(p) || PDF.test(p) ? '!' : '') + '[[' + baseName(p) + ']]'); }
+    catch (err) { toast(err.message || String(err), 5000); }
+  }
+  if (out.length) { renderTree(); toast(`첨부 ${out.length}개를 「${folder || '볼트 맨 위'}」에 저장했어요`); }
+  return out.join('\n');
+}
+
+// ---------------- block references ----------------
+function blockTargets(note) {
+  const p = note ? vault.resolve(note, cur.path) : cur.path; if (!p || !isNote(p)) return null;
+  const text = p === cur.path && tabs[active]?.mode === 'edit' ? editor.value : vault.notes.get(p)?.text || '';
+  const { body, bodyOffset } = splitFrontmatter(text);
+  const skip = text.slice(0, bodyOffset).split('\n').length - 1;
+  const items = []; let inFence = false;
+  body.split('\n').forEach((l, i) => {
+    if (/^(```|~~~)/.test(l)) { inFence = !inFence; return; }
+    if (inFence || !l.trim() || /^(#{1,6}\s|---\s*$|\||\[\^[^\]]+\]:|\$\$\s*$)/.test(l)) return;
+    const m = / \^([\w-]+)\s*$/.exec(l);
+    items.push({ line: i + skip, text: l.replace(/ \^[\w-]+\s*$/, '').replace(/^\s*([-*+]|\d+[.)])\s+(\[.\]\s+)?/, '').trim(), id: m ? m[1] : null });
+  });
+  items.sort((a, b) => (b.id ? 1 : 0) - (a.id ? 1 : 0));
+  return {
+    items,
+    assign: async (b) => {
+      const id = Math.random().toString(36).slice(2, 8);
+      const src = p === cur.path ? (tabs[active]?.mode === 'edit' ? editor.value : cur.text) : vault.notes.get(p).text;
+      const lines = src.split('\n'); lines[b.line] = lines[b.line].replace(/\s*$/, '') + ' ^' + id;
+      const t = lines.join('\n');
+      if (p === cur.path) { const pos = editor.view.state.selection.main.head; editor.set(t, { keepHistory: true }); editor.view.dispatch({ selection: { anchor: Math.min(pos, t.length) } }); cur.dirty = true; saveSoon(); }
+      else await vault.write(p, t);
+      return id;
+    },
+  };
+}
+
+// ---------------- file recovery ----------------
+async function fileRecovery() {
+  if (!cur.path || !isNote(cur.path)) return;
+  const list = await snapshots(cur.path);
+  const now = tabs[active]?.mode === 'edit' ? editor.value : cur.text;
+  const box = el('div', { class: 'recovery' });
+  const left = el('div', { class: 'rec-list' }); const right = el('div', { class: 'rec-diff' });
+  box.append(left, right);
+  if (!list.length) left.append(el('div', { class: 'muted small pad', text: '아직 저장된 이전 버전이 없어요. 고칠 때마다 5분 간격으로 이 컴퓨터에 남겨요.' }));
+  let pick = null;
+  const show = (snap, row) => {
+    pick = snap; $$('.rec-row', left).forEach((r) => r.classList.toggle('sel', r === row));
+    right.innerHTML = '';
+    const d = diffLines(snap.text, now);
+    const changed = d.filter((x) => x.t !== ' ').length;
+    right.append(el('div', { class: 'muted small', text: changed ? `이 버전 → 지금: 빨강 줄은 지금 없고, 초록 줄은 그 뒤에 생긴 것` : '지금과 같아요' }));
+    const pre = el('div', { class: 'diff' });
+    d.forEach((x, i) => {
+      const near = d.slice(Math.max(0, i - 2), i + 3).some((y) => y.t !== ' ');
+      if (x.t === ' ' && !near) return;
+      pre.append(el('div', { class: 'd-' + (x.t === '+' ? 'add' : x.t === '-' ? 'del' : 'same') }, (x.t === ' ' ? '  ' : x.t + ' ') + x.s));
+    });
+    right.append(pre);
+  };
+  list.forEach((sn, i) => {
+    const row = el('div', { class: 'rec-row' }, el('div', { text: new Date(sn.time).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }), el('div', { class: 'muted small', text: sn.text.length.toLocaleString() + '자' }));
+    row.onclick = () => show(sn, row); left.append(row);
+    if (i === 0) setTimeout(() => show(sn, row), 0);
+  });
+  const ok = await modal({ title: '파일 복구 · ' + stem(cur.path), body: box, wide: true, buttons: [{ label: '닫기', value: false }, { label: '이 버전으로 되돌리기', value: true, primary: true }] });
+  if (!ok || !pick) return;
+  await snapshot(cur.path, now, { force: true });
+  cur.text = pick.text; editor.set(pick.text); editor._path = cur.path; cur.dirty = true; await saveNow(true); refreshView(true);
+  toast('되돌렸어요 (지금 내용도 복구 목록에 남겨뒀어요)');
+}
+
+// ---------------- graph view ----------------
+let graph = null, localGraph = null;
+const folderColors = new Map(); const PALETTE = ['#6cb6ff', '#e5a03a', '#7ee787', '#d2a8ff', '#ff7b72', '#56d4dd', '#f2cc60', '#ff9bce'];
+const colorOf = (n) => { if (n.unresolved) return null; const top = n.id.includes('/') ? n.id.split('/')[0] : ''; if (!folderColors.has(top)) folderColors.set(top, PALETTE[folderColors.size % PALETTE.length]); return folderColors.get(top); };
+function toggleGraph(force) {
+  const box = $('#graph-view');
+  const open = force ?? box.classList.contains('hidden');
+  if (!open) { box.classList.add('hidden'); graph?.destroy(); graph = null; return; }
+  box.classList.remove('hidden'); box.innerHTML = '';
+  const st = { filter: '', orphans: S.graphOrphans !== false, unresolved: !!S.graphUnresolved };
+  const bar = el('div', { class: 'graph-bar' },
+    el('b', { text: '그래프' }),
+    el('input', { type: 'search', placeholder: '노트 이름으로 거르기', oninput: (e) => { st.filter = e.target.value; refresh(); } }),
+    el('label', {}, el('input', { type: 'checkbox', checked: st.orphans, onchange: (e) => { st.orphans = S.graphOrphans = e.target.checked; saveSettings(S); refresh(); } }), ' 연결 없는 노트'),
+    el('label', {}, el('input', { type: 'checkbox', checked: st.unresolved, onchange: (e) => { st.unresolved = S.graphUnresolved = e.target.checked; saveSettings(S); refresh(); } }), ' 없는 노트'),
+    el('span', { class: 'spacer' }),
+    el('span', { class: 'muted small', id: 'graph-count' }),
+    el('button', { class: 'icon-btn', title: '닫기 (Esc · Ctrl+G)', onclick: () => toggleGraph(false) }, '×'));
+  const area = el('div', { class: 'graph-area' });
+  box.append(bar, area);
+  graph = new GraphView(area, { current: cur.path, colorOf, onOpen: (p, nt) => { toggleGraph(false); openPath(p, { newTab: nt }); } });
+  const refresh = (keep = true) => { const d = graphData(vault, st); graph.opts.current = cur.path; graph.setData(d.nodes, d.links, keep); $('#graph-count').textContent = `노트 ${d.nodes.filter((n) => !n.unresolved).length} · 링크 ${d.links.length}`; };
+  refresh(false);
+}
+function renderLocalGraph() {
+  const host = $('#rpane-graph'); if (!host || host.classList.contains('hidden') || !S.rightOpen) { localGraph?.destroy(); localGraph = null; return; }
+  if (!localGraph) {
+    host.innerHTML = '';
+    const bar = el('div', { class: 'graph-bar small' }, el('span', { class: 'muted small', text: '거리' }),
+      selectEl([['1', '1단계'], ['2', '2단계'], ['3', '3단계']], String(S.localDepth || 1), (v) => { S.localDepth = +v; saveSettings(S); renderLocalGraph(); }),
+      el('span', { class: 'spacer' }), el('button', { class: 'icon-btn small', title: '전체 그래프 (Ctrl+G)', onclick: () => toggleGraph(true) }, '⤢'));
+    const area = el('div', { class: 'graph-area' }); host.append(bar, area);
+    localGraph = new GraphView(area, { colorOf, onOpen: (p, nt) => openPath(p, { newTab: nt }) });
+  }
+  if (!cur.path || !isNote(cur.path)) { localGraph.setData([], []); return; }
+  const d = graphData(vault, { center: cur.path, depth: S.localDepth || 1, unresolved: true });
+  localGraph.opts.current = cur.path; localGraph.setData(d.nodes, d.links, false);
+}
+
+// ---------------- split view (a second reading pane on the right) ----------------
+const split = { path: null, back: [] };
+async function openSplit(path, opts = {}) {
+  if (!path) return;
+  const box = $('#split'); box.classList.remove('hidden'); document.body.classList.add('split-open');
+  if (split.path && split.path !== path && !opts.noHistory) split.back.push(split.path);
+  split.path = path;
+  const head = $('#split-title'); head.textContent = label(path);
+  $('#split-back').disabled = !split.back.length;
+  const v = $('#split-view'); v.innerHTML = ''; v.scrollTop = 0;
+  if (IMG.test(path)) { const img = el('img', { class: 'image-view' }); v.append(img); blobUrl(path).then((u) => (img.src = u)); }
+  else if (PDF.test(path)) { const b = el('div'); v.append(b); fs.readBytes(path).then((bytes) => renderPdf(b, bytes, {})); }
+  else if (isNote(path)) {
+    const n = vault.notes.get(path); const text = n ? n.text : await fs.read(path);
+    renderNote(v, text, { path, resolve: (t, from) => vault.resolve(t, from) });
+    hydrate(v, 0);
+    if (opts.sub) { const l = headingLine(text, opts.sub); const t = l != null && [...v.querySelectorAll('[data-line]')].filter((x) => +x.dataset.line <= l).pop(); if (t) t.scrollIntoView({ block: 'start' }); }
+  } else { fs.openExternal(path); }
+  S.splitPath = path; saveSettings(S);
+}
+function closeSplit() { $('#split').classList.add('hidden'); document.body.classList.remove('split-open'); split.path = null; split.back = []; S.splitPath = null; saveSettings(S); }
+function setupSplit() {
+  $('#split-close').onclick = closeSplit;
+  $('#split-back').onclick = () => { const p = split.back.pop(); if (p) openSplit(p, { noHistory: true }); };
+  $('#split-edit').onclick = () => { const p = split.path; if (p) openPath(p, { newTab: true, mode: 'edit' }); };
+  $('#split-swap').onclick = async () => { const p = split.path, q = cur.path; if (!p) return; if (q) openSplit(q, { noHistory: true }); await openPath(p); };
+  const v = $('#split-view');
+  v.addEventListener('click', (e) => {
+    const a = e.target.closest('a.internal-link, a.tag, a.external-link'); if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    if (a.classList.contains('tag')) return showSearch('tag:' + a.dataset.tag);
+    if (a.dataset.external) return openExternalUrl(a.dataset.external);
+    if (a.dataset.href) return (e.ctrlKey || e.metaKey) ? openPath(a.dataset.href, { newTab: true }) : openSplit(a.dataset.href, { sub: a.dataset.sub || null });
+    if (a.dataset.target) createFromLink(a.dataset.target, false);
+  }, true);
+  setupHover(v);
+}
+
+// ---------------- daily notes & templates ----------------
+function templateFolder() {
+  if (S.templateFolder != null) return S.templateFolder.replace(/^\/+|\/+$/g, '');
+  const dirs = [...vault.entries.values()].filter((e) => e.dir).map((e) => e.path);
+  return dirs.find((d) => /(템플릿|templates?)$/i.test(baseName(d))) || '90_Systems/템플릿';
+}
+function templateNotes() { const f = templateFolder(); return vault.noteList().filter((p) => (f ? p.startsWith(f + '/') : !p.includes('/'))).sort((a, b) => a.localeCompare(b, 'ko')); }
+async function insertTemplate() {
+  if (!cur.path || !isNote(cur.path)) return toast('먼저 노트를 열어주세요');
+  const items = templateNotes().map((p) => ({ label: stem(p), sub: p, path: p }));
+  if (!items.length) return toast(`「${templateFolder() || '볼트 맨 위'}」 폴더에 템플릿 노트를 넣으면 여기서 골라 넣을 수 있어요 (설정에서 폴더 변경)`, 5000);
+  palette({ placeholder: '넣을 템플릿 고르기 · ' + (templateFolder() || '볼트 맨 위'), items, onPick: (it) => {
+    let t = fillTemplate(vault.notes.get(it.path)?.text || '', stem(cur.path));
+    if (tabs[active]?.mode !== 'edit') setMode('edit');
+    // a template's properties merge into the top of an empty note; otherwise text goes in at the cursor
+    if (!editor.value.trim()) { editor.set(t, { keepHistory: true }); editor.view.dispatch({ selection: { anchor: t.length } }); cur.dirty = true; saveSoon(); }
+    else { if (/^---\r?\n/.test(t)) t = splitFrontmatter(t).body; editor.insertAtCursor(t); }
+  } });
+}
+async function openDaily(offset = 0) {
+  if (!vault) return;
+  const d = new Date(); d.setDate(d.getDate() + offset);
+  const name = formatDate(S.dailyFormat || 'YYYY-MM-DD', d);
+  const folder = (S.dailyFolder ?? '').replace(/^\/+|\/+$/g, '');
+  const path = (folder ? folder + '/' : '') + name + '.md';
+  if (!vault.exists(path)) {
+    let text = '';
+    if (S.dailyTemplate) { const tp = vault.resolve(S.dailyTemplate, ''); if (tp) text = fillTemplate(vault.notes.get(tp)?.text || '', name, d); }
+    await vault.write(path, text); renderTree();
+  }
+  openPath(path, { mode: vault.notes.get(path)?.text ? undefined : 'edit' });
+}
+
+// ---------------- bookmarks (same file Obsidian uses: .obsidian/bookmarks.json) ----------------
+let bookmarks = { items: [] };
+const BM = '.obsidian/bookmarks.json';
+async function loadBookmarks() {
+  try { bookmarks = JSON.parse(await fs.read(BM)); if (!Array.isArray(bookmarks.items)) bookmarks = { items: [] }; }
+  catch { bookmarks = S.bookmarks ? { items: S.bookmarks } : { items: [] }; }
+  renderBookmarks();
+}
+async function saveBookmarks() {
+  try { await fs.write(BM, JSON.stringify(bookmarks, null, 2)); } catch { S.bookmarks = bookmarks.items; saveSettings(S); }
+  renderBookmarks();
+}
+const bmHas = (p) => { const walk = (items) => items.some((i) => (i.type === 'file' && i.path === p) || (i.type === 'group' && walk(i.items || []))); return walk(bookmarks.items); };
+async function toggleBookmark(p = cur.path) {
+  if (!p) return;
+  if (bmHas(p)) { const strip = (items) => items.filter((i) => !(i.type === 'file' && i.path === p)).map((i) => (i.type === 'group' ? { ...i, items: strip(i.items || []) } : i)); bookmarks.items = strip(bookmarks.items); toast('북마크에서 뺐어요'); }
+  else { bookmarks.items.push({ type: vault.entries.get(p)?.dir ? 'folder' : 'file', ctime: Date.now(), path: p }); toast('북마크했어요'); }
+  await saveBookmarks(); renderTabs();
+}
+function renderBookmarks() {
+  const box = $('#bookmark-list'); if (!box) return; box.innerHTML = '';
+  if (!bookmarks.items.length) box.append(el('div', { class: 'muted small pad', text: '북마크가 없어요. 노트에서 Ctrl+P → "북마크"로 추가해요' }));
+  const draw = (items, depth) => {
+    for (const it of items) {
+      const pad = `padding-left:${12 + depth * 14}px`;
+      if (it.type === 'group') { box.append(el('div', { class: 'tree-row dir', style: pad }, '▾ ' + (it.title || '그룹'))); draw(it.items || [], depth + 1); continue; }
+      const name = it.title || (it.type === 'search' ? '🔍 ' + it.query : it.path ? label(it.path) : '?');
+      const row = el('div', { class: 'tree-row file', style: pad, title: it.path || it.query || '' }, el('span', { class: 'tree-name', text: (it.type === 'folder' ? '📁 ' : '') + name }));
+      row.onclick = (e) => {
+        if (it.type === 'search') return showSearch(it.query);
+        if (it.type === 'folder') { switchLeft('files'); S.expanded = [...new Set([...S.expanded, it.path])]; renderTree(); return; }
+        if (it.path) openPath(it.path, { newTab: e.ctrlKey, sub: it.subpath ? it.subpath.replace(/^#/, '') : null });
+      };
+      row.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); contextMenu(e.clientX, e.clientY, [{ label: '북마크에서 빼기', fn: async () => { const strip = (xs) => xs.filter((x) => x !== it).map((x) => (x.type === 'group' ? { ...x, items: strip(x.items || []) } : x)); bookmarks.items = strip(bookmarks.items); await saveBookmarks(); } }]); };
+      box.append(row);
+    }
+  };
+  draw(bookmarks.items, 0);
+}
+
+// ---------------- properties editor ----------------
+async function editProperties() {
+  if (!cur.path || !isNote(cur.path)) return;
+  const text = tabs[active]?.mode === 'edit' ? editor.value : cur.text;
+  const { fm, body } = splitFrontmatter(text);
+  const rows = [];
+  const list = el('div', { class: 'prop-edit' });
+  const addRow = (k = '', v = '') => {
+    const val = Array.isArray(v) ? v.map((x) => (x instanceof Date ? x.toISOString().slice(0, 10) : String(x))).join(', ') : v instanceof Date ? v.toISOString().slice(0, 10) : v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    const r = { list: Array.isArray(v), k: el('input', { value: k, placeholder: '이름' }), v: el('input', { value: val, placeholder: Array.isArray(v) ? '쉼표로 나눠 여러 개' : '값' }) };
+    const row = el('div', { class: 'prop-edit-row' }, r.k, r.v, el('label', { class: 'small muted', title: '여러 값(목록)' }, (r.chk = el('input', { type: 'checkbox', checked: r.list })), '목록'), el('button', { class: 'icon-btn small', title: '빼기', onclick: () => { row.remove(); r.gone = true; } }, '×'));
+    rows.push(r); list.append(row);
+  };
+  for (const [k, v] of Object.entries(fm || {})) addRow(k, v);
+  if (!fm) { addRow('aliases', []); addRow('tags', []); }
+  const body2 = el('div', {}, list, el('button', { onclick: () => addRow() }, '＋ 속성 추가'), el('p', { class: 'muted small', text: '링크는 "[[노트]]"처럼 적어요. 날짜는 2026-12-16 형식.' }));
+  const ok = await modal({ title: '속성 편집', body: body2, wide: true, buttons: [{ label: '취소', value: false }, { label: '저장', value: true, primary: true }] });
+  if (!ok) return;
+  const obj = {};
+  for (const r of rows) {
+    if (r.gone) continue; const k = r.k.value.trim(); if (!k) continue;
+    const raw = r.v.value.trim();
+    if (r.chk.checked) obj[k] = raw ? raw.split(/\s*,\s*/).filter(Boolean) : [];
+    else obj[k] = /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw === 'true' ? true : raw === 'false' ? false : raw;
+  }
+  const y = dumpYaml(obj);
+  const next = (y ? '---\n' + y + '\n---\n' : '') + body.replace(/^\n+/, y ? '\n' : '');
+  if (fm) snapshot(cur.path, text, { force: true });
+  cur.text = next; editor.set(next, { keepHistory: tabs[active]?.mode === 'edit' }); editor._path = cur.path; cur.dirty = true;
+  await saveNow(); refreshView(true);
+}
+
+// small YAML writer in the style Obsidian writes: lists as "  - item", quotes only when needed
+function dumpYaml(obj) {
+  const q = (v) => {
+    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+    v = String(v);
+    const plainOk = v !== '' && !/^\s|\s$/.test(v) && !/^[-?:,[\]{}#&*!|>'"%@`]/.test(v) && !/: |\s#|:$/.test(v) && !/^(true|false|null|~|yes|no|on|off)$/i.test(v) && !/^-?\d+(\.\d+)?$/.test(v);
+    return plainOk ? v : '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  };
+  const lines = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const key = /^[\w가-힣 ._-]+$/.test(k) && !/^\s|\s$/.test(k) ? k : q(k);
+    if (Array.isArray(v)) { if (!v.length) lines.push(key + ': []'); else { lines.push(key + ':'); for (const x of v) lines.push('  - ' + q(x)); } }
+    else lines.push(key + ': ' + q(v));
+  }
+  return lines.join('\n');
+}
+
+// ---------------- file list sorting ----------------
+const SORTS = [['name', '이름 (가나다)'], ['name-desc', '이름 (역순)'], ['mtime', '수정 (최근 먼저)'], ['mtime-asc', '수정 (오래된 먼저)']];
+function sortFiles(files) {
+  const by = S.sort || 'name'; const mt = (p) => vault.entries.get(p)?.mtime || 0;
+  const name = (a, b) => baseName(a).localeCompare(baseName(b), 'ko', { numeric: true });
+  if (by === 'name-desc') return files.sort((a, b) => name(b, a));
+  if (by === 'mtime') return files.sort((a, b) => mt(b) - mt(a));
+  if (by === 'mtime-asc') return files.sort((a, b) => mt(a) - mt(b));
+  return files.sort(name);
+}
+function sortMenu(e) { contextMenu(e.clientX, e.clientY, SORTS.map(([k, l]) => ({ label: (S.sort || 'name') === k ? '✓ ' + l : '   ' + l, fn: () => { S.sort = k; saveSettings(S); renderTree(); } }))); }
+
 // ---------------- wiring ----------------
 function bindUI() {
   $('#btn-left').onclick = () => { S.leftOpen = !S.leftOpen; applyLayout(); };
@@ -1018,9 +1405,14 @@ function bindUI() {
   $('#btn-newdir').onclick = () => newFolder(cur.path ? dirName(cur.path) : '');
   $('#btn-settings').onclick = openSettings;
   $('#btn-collapse').onclick = collapseAll;
+  $('#btn-sort').onclick = (e) => sortMenu(e);
+  $('#btn-daily').onclick = () => openDaily(0);
+  $('#btn-graph').onclick = () => toggleGraph();
+  setupSplit();
+  $('#viewer').addEventListener('click', (e) => { if (e.target.closest('.properties') && !e.target.closest('a')) editProperties(); });
   $('#btn-reveal').onclick = revealActive;
   $$('#left .side-tabs [data-pane]').forEach((b) => (b.onclick = () => { switchLeft(b.dataset.pane); if (b.dataset.pane === 'search') $('#search-input').focus(); }));
-  $$('#right .side-tabs [data-rpane]').forEach((b) => (b.onclick = () => switchRight(b.dataset.rpane)));
+  $$('#right .side-tabs [data-rpane]').forEach((b) => (b.onclick = () => { switchRight(b.dataset.rpane); renderLocalGraph(); }));
   switchRight(S.rightPane || 'backlinks');
   $('#search-input').addEventListener('input', runSearch);
   const v = $('#viewer');
@@ -1071,6 +1463,8 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 'f' && !inEditor) { e.preventDefault(); findInNote(); }
   else if (mod && !e.shiftKey && k === 'h' && !inEditor) { e.preventDefault(); if (cur.path && tabs[active]?.mode !== 'edit') { setMode('edit'); renderTabs(); } setTimeout(() => editor.openSearch(), 30); }
   else if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (mod && !e.shiftKey && k === 'g') { e.preventDefault(); toggleGraph(); }
+  else if (e.key === 'Escape' && !$('#graph-view').classList.contains('hidden')) { e.preventDefault(); toggleGraph(false); }
   else if (mod && e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
   else if (mod && e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goFwd(); }
   else if (mod && k === 's') { e.preventDefault(); saveNow(); }

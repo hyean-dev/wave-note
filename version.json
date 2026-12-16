@@ -1,6 +1,6 @@
 {
-  "version": "0.2.0",
-  "notes": "옵시디언 단축키 맞춤, 노트에서 찾기(Ctrl+F), 닫은 탭 다시 열기, 접기, 각주, 폴더 접힘 수정, 휴대폰 앱(드라이브 연동)",
+  "version": "0.3.0",
+  "notes": "실시간 미리보기, 그래프 보기, 화면 나누기, PDF 보기·임베드, 파일 복구, 이미지 붙여넣기, 데일리 노트·템플릿, 북마크, 속성 편집, 코드 색칠·수식·도표, 중첩 태그, 블록 참조, 정렬",
   "files": [
     "./",
     "css/app.css",
@@ -9,10 +9,14 @@
     "js/demo.js",
     "js/drive.js",
     "js/editor.js",
+    "js/extras.js",
     "js/fs.js",
+    "js/graph.js",
+    "js/livepreview.js",
     "js/render.js",
     "js/vault.js",
     "vendor/cm.js",
+    "vendor/hl.js",
     "vendor/md.js"
   ]
 }
