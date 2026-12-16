@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<script>
+// Windows app: open the always-current online version; stay on the bundled copy when offline
+(function () {
+  var REMOTE = 'https://hyean-dev.github.io/wave-note/';
+  if (!window.__TAURI__ || location.hostname !== 'tauri.localhost' || sessionStorage.getItem('waveLocal')) return;
+  var ac = new AbortController(); setTimeout(function () { ac.abort(); }, 4000);
+  window.__waveGate = fetch(REMOTE + 'version.json', { cache: 'no-store', signal: ac.signal })
+    .then(function (r) { if (!r.ok) throw 0; location.replace(REMOTE); return new Promise(function () {}); })
+    .catch(function () { sessionStorage.setItem('waveLocal', '1'); });
+})();
+</script>
+<script>
+// Apps load the site without a service worker, so the WebView cache could keep old files after an update.
+// On a new version, re-download the app files once and reload.
+(function () {
+  if (!(window.Capacitor || window.__TAURI__) || location.hostname === 'tauri.localhost') return;
+  if (sessionStorage.getItem('waveFresh')) return;
+  fetch('version.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : Promise.reject(); }).then(function (j) {
+    if (!j.version || localStorage.getItem('waveLoadedVer') === j.version) return;
+    return Promise.all((j.files || []).map(function (f) { return fetch(f, { cache: 'reload' }).catch(function () {}); })).then(function () {
+      localStorage.setItem('waveLoadedVer', j.version); sessionStorage.setItem('waveFresh', '1'); location.reload();
+    });
+  }).catch(function () {});
+})();
+</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f3b5f">
+  <title>Wave Note</title>
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <button class="icon-btn" id="btn-left" title="왼쪽 패널 (Ctrl+\)">☰</button>
+      <button class="icon-btn" id="btn-back" title="뒤로 (Alt+←)">‹</button>
+      <button class="icon-btn" id="btn-fwd" title="앞으로 (Alt+→)">›</button>
+      <div id="tabs"></div>
+      <button class="icon-btn" id="btn-mode" title="읽기/편집 전환 (Ctrl+E)">✎</button>
+      <button class="icon-btn" id="btn-right" title="오른쪽 패널">⧉</button>
+    </header>
+    <div id="main">
+      <aside id="left">
+        <div class="side-tabs">
+          <button data-pane="files" class="active" title="파일">파일</button>
+          <button data-pane="search" title="검색 (Ctrl+Shift+F)">검색</button>
+          <button data-pane="tags" title="태그">태그</button>
+          <span class="spacer"></span>
+          <button class="icon-btn small" id="btn-new" title="새 노트 (Ctrl+N)">＋</button>
+          <button class="icon-btn small" id="btn-newdir" title="새 폴더">⊞</button>
+          <button class="icon-btn small" id="btn-settings" title="설정">⚙</button>
+        </div>
+        <div class="pane" id="pane-files"><div id="tree"></div></div>
+        <div class="pane hidden" id="pane-search">
+          <input id="search-input" type="search" placeholder="볼트 전체 검색" autocomplete="off">
+          <div id="search-meta" class="muted small"></div>
+          <div id="search-results"></div>
+        </div>
+        <div class="pane hidden" id="pane-tags"><div id="tag-list"></div></div>
+        <div id="vault-name" class="muted small"></div>
+      </aside>
+      <section id="center">
+        <div id="banner" class="hidden"></div>
+        <div id="edit-title-slot"></div>
+        <div id="reader">
+          <div id="doc-title-row"><input id="doc-title" spellcheck="false" placeholder="제목"></div>
+          <div id="viewer" class="markdown"></div>
+        </div>
+        <div id="editor-host" class="hidden"></div>
+        <div id="empty" class="hidden">
+          <div class="empty-box">
+            <h2>Wave Note</h2>
+            <p class="muted">Ctrl+O 빠른 열기 · Ctrl+N 새 노트 · Ctrl+Shift+F 검색</p>
+          </div>
+        </div>
+      </section>
+      <aside id="right">
+        <div class="side-tabs">
+          <button data-rpane="backlinks" class="active">백링크</button>
+          <button data-rpane="outgoing">나가는 링크</button>
+          <button data-rpane="outline">개요</button>
+        </div>
+        <div class="pane" id="rpane-backlinks"></div>
+        <div class="pane hidden" id="rpane-outgoing"></div>
+        <div class="pane hidden" id="rpane-outline"></div>
+      </aside>
+    </div>
+    <footer id="status"><span id="status-left"></span><span class="spacer"></span><span id="status-right"></span></footer>
+  </div>
+  <div id="overlay" class="hidden"></div>
+  <div id="toast"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
