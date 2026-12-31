@@ -68,6 +68,7 @@ export class Vault {
     this.notes = new Map();     // path → { text, mtime, parsed }
     this.byName = new Map();    // lowercase stem / file name → [paths]
     this.listeners = new Set();
+    this.missing = new Set();   // notes whose text could not be read yet (no connection)
   }
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(ev) { for (const f of this.listeners) f(ev); }
@@ -85,7 +86,7 @@ export class Vault {
     const worker = async () => {
       while (queue.length) {
         const e = queue.shift();
-        try { this._setNote(e.path, await this.fs.read(e.path), e.mtime); } catch (err) { console.warn('read fail', e.path, err); }
+        try { this._setNote(e.path, await this.fs.read(e.path), e.mtime); } catch (err) { this.missing.add(e.path); console.warn('read fail', err); }
         if (++done % 25 === 0 && progress) progress(done, notes.length);
       }
     };
@@ -109,7 +110,7 @@ export class Vault {
   /** check the disk for changes made elsewhere (Drive sync, Claude). Returns changed paths. */
   async refresh() {
     let list;
-    try { if (this.fs.hasChanges && !(await this.fs.hasChanges())) return { changed: [], added: [], removed: [] }; } catch { return null; }
+    try { if (this.fs.hasChanges && !(await this.fs.hasChanges())) return { changed: await this._readMissing(), added: [], removed: [] }; } catch { return null; }
     try { list = (await this.fs.list()).filter((e) => !HIDDEN.test(e.path)); } catch { return null; }
     const now = new Map(list.map((e) => [e.path, e]));
     const changed = [], added = [], removed = [];
@@ -127,11 +128,21 @@ export class Vault {
       if (e.dir || !isNote(p)) continue;
       const known = this.notes.get(p);
       if (known && known.mtime === e.mtime) continue;
-      try { this._setNote(p, await this.fs.read(p), e.mtime); } catch {}
+      try { this._setNote(p, await this.fs.read(p), e.mtime); } catch { this.missing.add(p); }
     }
     this._rebuildNames();
     this.emit({ type: 'refresh', changed, added, removed });
     return { changed, added, removed };
+  }
+
+  /** try again the notes that could not be read before */
+  async _readMissing() {
+    const got = [];
+    for (const p of [...this.missing]) {
+      const e = this.entries.get(p); if (!e) { this.missing.delete(p); continue; }
+      try { this._setNote(p, await this.fs.read(p), e.mtime); this.missing.delete(p); got.push(p); } catch { break; }
+    }
+    return got;
   }
 
   /** Obsidian-style link resolution */
@@ -253,8 +264,13 @@ export class Vault {
 
   // ---------------- writes ----------------
   async write(path, text) {
-    const mtime = await this.fs.write(path, text);
-    const st = (await this.fs.stat(path)) || { mtime: mtime || Date.now(), size: text.length };
+    const mtime = await this.fs.write(path, text, this.notes.get(path)?.mtime);
+    const st = (!this.fs.queue && (await this.fs.stat(path))) || { mtime: mtime || Date.now(), size: text.length };
+    return this._written(path, text, st);
+  }
+  /** phone: keep the edit on the phone now; it is uploaded in the background */
+  async queue(path, text, base) { return this._written(path, text, { mtime: await this.fs.queue(path, text, base), size: text.length }); }
+  _written(path, text, st) {
     const isNew = !this.entries.has(path);
     this.entries.set(path, { path, dir: false, mtime: st.mtime, size: st.size });
     for (let d = dirName(path); d; d = dirName(d)) if (!this.entries.has(d)) this.entries.set(d, { path: d, dir: true, mtime: 0, size: 0 });

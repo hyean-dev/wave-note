@@ -40,3 +40,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --warning-mode none
+      - name: Start it on an emulator
+        run: bash apk/smoke.sh apk/android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screens, path: 'smoke-*.png', if-no-files-found: ignore }

@@ -35,6 +35,7 @@ public class WaveAuthPlugin extends Plugin {
     private static final String DRIVE = "https://www.googleapis.com/auth/drive";
     private ActivityResultLauncher<IntentSenderRequest> launcher;
     private PluginCall pending;
+    private JSObject shared;
 
     @Override
     public void load() {
@@ -49,6 +50,34 @@ public class WaveAuthPlugin extends Plugin {
                 call.reject("AUTH_FAILED", "구글 로그인 실패 (" + e.getStatusCode() + ")");
             }
         });
+        Intent start = getActivity().getIntent();
+        // reopening from the recent apps list repeats the old intent: not a new share
+        if (start != null && (start.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) keepShared(start);
+    }
+
+    /** text sent with another app's Share button */
+    private void keepShared(Intent i) {
+        if (!Intent.ACTION_SEND.equals(i.getAction())) return;
+        CharSequence text = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (text == null || text.length() == 0) return;
+        JSObject o = new JSObject();
+        o.put("text", text.toString());
+        String title = i.getStringExtra(Intent.EXTRA_SUBJECT);
+        if (title != null) o.put("title", title);
+        shared = o;
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        keepShared(intent);
+        if (shared != null) getBridge().triggerWindowJSEvent("waveShared");
+    }
+
+    @PluginMethod
+    public void takeShared(PluginCall call) {
+        JSObject o = shared; shared = null;
+        call.resolve(o == null ? new JSObject() : o);
     }
 
     private void resolveToken(PluginCall call, AuthorizationResult r) {

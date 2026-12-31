@@ -1,7 +1,9 @@
 name: Android APK
 
-# paused until the desktop app is finished: run by hand (or turn the push trigger back on)
 on:
+  push:
+    branches: [main]
+    paths: ['apk/**', 'js/**', 'css/**', 'vendor/**', 'fonts/**', 'icons/**', 'index.html', 'version.json', '.github/workflows/apk.yml']
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(node -p "require('./version.json').version")
-          gh release delete apk-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create apk-latest WaveNote.apk --title "Wave Note 안드로이드 앱 (v$V)" \
-            --notes "휴대폰·태블릿용 설치 파일. 받아서 열면 설치돼요. 켤 때마다 최신 버전으로 열려요. 버전 $V · $(date -u +%Y-%m-%d)" --latest
+          NOTES="휴대폰·태블릿용 설치 파일. 받아서 열면 설치돼요. 새 버전도 같은 방법으로 위에 덮어 설치하면 돼요. 버전 $V · $(date -u +%Y-%m-%d)"
+          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "Wave Note 안드로이드 앱" --notes "$NOTES" --latest=false
+          gh release upload apk-latest WaveNote.apk --clobber
+          # the app reads the version from the title, so it changes only after the new file is in place
+          gh release edit apk-latest --title "Wave Note 안드로이드 앱 (v$V)" --notes "$NOTES"

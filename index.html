@@ -16,7 +16,7 @@
 // Apps load the site without a service worker, so the WebView cache could keep old files after an update.
 // On a new version, re-download the app files once and reload.
 (function () {
-  if (!(window.Capacitor || window.__TAURI__) || location.hostname === 'tauri.localhost') return;
+  if (!window.__TAURI__ || location.hostname === 'tauri.localhost') return;
   if (sessionStorage.getItem('waveFresh')) return;
   fetch('version.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : Promise.reject(); }).then(function (j) {
     if (!j.version || localStorage.getItem('waveLoadedVer') === j.version) return;
@@ -39,9 +39,14 @@
       <button class="icon-btn" id="btn-left" title="왼쪽 패널 (Ctrl+\)">☰</button>
       <button class="icon-btn" id="btn-back" title="뒤로 (Alt+←)">‹</button>
       <button class="icon-btn" id="btn-fwd" title="앞으로 (Alt+→)">›</button>
+      <button class="icon-btn m-only" id="btn-home" data-act="home" title="첫 화면">⌂</button>
+      <div id="m-title" class="m-only"></div>
       <div id="tabs"></div>
+      <button id="net" class="hidden"></button>
+      <button class="icon-btn m-only" id="btn-pin" title="첫 화면에 고정">☆</button>
       <button class="icon-btn" id="btn-mode" title="읽기/편집 전환 (Ctrl+E)">✎</button>
       <button class="icon-btn" id="btn-right" title="오른쪽 패널">⧉</button>
+      <button class="icon-btn m-only" id="btn-more" data-act="more" title="더 보기">⋮</button>
     </header>
     <div id="main">
       <aside id="left">
@@ -114,6 +119,12 @@
         <div class="pane hidden" id="rpane-graph"></div>
       </aside>
     </div>
+    <div id="editbar">
+      <button data-edit="link" title="노트 링크">[[ ]]</button><button data-edit="check" title="체크박스">☑</button><button data-edit="bullet" title="목록">•</button><button data-edit="head" title="제목">H</button><button data-edit="bold" title="굵게"><b>B</b></button><button data-edit="undo" title="되돌리기">↶</button><span class="spacer"></span><button data-edit="done" class="primary">완료</button>
+    </div>
+    <nav id="nav">
+      <button data-act="home" id="nav-home"><i>⌂</i>홈</button><button data-act="files"><i>☰</i>파일</button><button data-act="search"><i>⌕</i>검색</button><button data-act="new"><i>＋</i>새 노트</button>
+    </nav>
     <footer id="status"><span id="status-left"></span><span class="spacer"></span><span id="status-right"></span></footer>
   </div>
   <div id="overlay" class="hidden"></div>
