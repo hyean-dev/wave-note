@@ -6,10 +6,12 @@
     "allowMixedContent": false
   },
   "server": {
-    "url": "https://hyean-dev.github.io/wave-note/",
-    "errorPath": "index.html",
-    "allowNavigation": [
-      "hyean-dev.github.io"
-    ]
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover"
+    }
   }
 }
